@@ -1,0 +1,44 @@
+# Manajemen Karyawan & Keuangan — Versi GitHub Pages (Statis)
+
+Versi statis dari aplikasi ini, dibuat khusus supaya bisa jalan langsung di
+**GitHub Pages** tanpa server. Buka saja halaman web-nya — tidak perlu
+`npm install`, tidak perlu Node.js.
+
+## Cara mengaktifkan GitHub Pages
+
+1. Di repo ini, buka **Settings → Pages**.
+2. Pada **Build and deployment → Source**, pilih **Deploy from a branch**.
+3. Pilih branch **main** dan folder **/docs**, lalu **Save**.
+4. Tunggu sebentar, lalu buka alamat yang muncul di bagian atas halaman
+   Pages (bentuknya `https://rapzshop.github.io/keuangan/`).
+
+## Data tersimpan di mana?
+
+Semua data (karyawan, pekerjaan, penugasan, bon/utang, buku kas) tersimpan
+di **localStorage browser** pengunjung, dengan kunci `keuangan-data-v1`.
+Artinya:
+
+- Tiap perangkat dan tiap browser punya datanya sendiri — tidak ada
+  sinkronisasi antar perangkat dan tidak ada server yang menyimpan datamu.
+- Kalau riwayat/cache browser dihapus, datanya bisa ikut hilang. Karena itu
+  ada tombol **Unduh cadangan (JSON)** di tab Keuangan — unduh berkala dan
+  simpan file-nya. File cadangan bisa dipulihkan lewat **Pulihkan dari JSON**.
+- Tombol **Hapus semua data** menghapus seluruh data di browser ini.
+
+## Fitur
+
+Sama seperti versi server-nya: Dashboard (saldo, pemasukan/pengeluaran bulan
+berjalan, upah belum dibayar, bon/utang belum lunas), Karyawan, Pekerjaan
+dengan hitung upah **per pcs (borongan, default)**, per hari/jam/unit,
+tandai lunas yang otomatis tercatat sebagai pengeluaran, tab Bon & Utang
+dengan status lunas/belum, buku kas dengan saldo berjalan, dan export
+pembukuan ke **PDF dan Excel** (4 sheet: Ringkasan, Buku Kas, Upah Karyawan,
+Bon & Utang — dibuat langsung di browser lewat CDN ExcelJS dan jsPDF, jadi
+butuh koneksi internet saat menekan tombol export).
+
+## Versi server (Node.js)
+
+Di folder utama repo ini (`server.js`, `public/`) ada versi server lengkap
+dengan database SQLite — jalankan dengan `npm install && npm start`
+(butuh Node.js 22+). Versi ini tidak bisa jalan di GitHub Pages, karena
+Pages hanya melayani file statis.
