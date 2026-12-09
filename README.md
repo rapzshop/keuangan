@@ -1,0 +1,99 @@
+# Manajemen Karyawan & Keuangan
+
+Aplikasi web untuk mengatur karyawan, menghitung upah per pekerjaan, mencatat bon & utang, dan merapikan pembukuan — lengkap dengan export PDF dan Excel.
+
+## Fitur
+
+- **Dashboard** — saldo kas, pemasukan & pengeluaran bulan berjalan, upah belum dibayar, bon/utang belum lunas, navigasi bulan.
+- **Karyawan** — tambah/edit/hapus karyawan (nama, jabatan, HP, status aktif). Per karyawan tampil total upah, sudah/belum dibayar, jumlah pekerjaan, dan bon/utang belum lunas.
+- **Pekerjaan** — tambah/edit/hapus pekerjaan (nama, klien, tanggal, deskripsi, status berjalan/selesai).
+- **Penugasan / hitung upah** — tugaskan karyawan ke pekerjaan dengan mode bayar:
+  - **Per pcs (borongan, default)** — isi jumlah pcs dan bayar per pcs, total otomatis. Contoh: Rp5.000 × 120 pcs = Rp600.000.
+  - Per hari, per jam, atau per unit/borongan.
+  - Tandai lunas / batalkan lunas. Saat ditandai lunas, upah otomatis tercatat sebagai pengeluaran di buku kas; saat dibatalkan, pengeluaran itu ikut terhapus.
+  - Progress bar pembayaran upah per pekerjaan.
+- **Bon & Utang** — catat bon atau utang per karyawan (jumlah, tanggal, pekerjaan terkait, keterangan), filter Semua / Belum lunas / Bon saja / Utang saja, dan tombol Tandai lunas per catatan. Bon/utang yang belum lunas juga tampil di kartu karyawan dan dashboard.
+- **Keuangan / buku kas** — tambah pemasukan/pengeluaran manual (tanggal, keterangan, kategori, jumlah), daftar per bulan dengan saldo berjalan.
+- **Export pembukuan** — unduh PDF dan Excel untuk bulan yang dipilih:
+  - Excel 4 sheet: **Ringkasan**, **Buku Kas**, **Upah Karyawan**, **Bon & Utang**.
+  - Judul + tanggal cetak, header hijau tua teks putih tebal, border semua sel, baris belang, lebar kolom diatur, header bisa di-freeze (freeze panes) dan difilter.
+  - Buku Kas punya kolom Masuk dan Keluar terpisah plus kolom Saldo berjalan.
+  - Semua total memakai rumus Excel asli (`SUM`, `SUMIF`, tarif × jumlah), jadi ikut berubah kalau angka diedit.
+  - PDF berisi bagian yang sama: ringkasan, buku kas, upah karyawan, bon & utang.
+- **Tampilan** — modern, responsif (nyaman di HP), mode gelap/terang, avatar inisial karyawan, chip status, ikon pemasukan/pengeluaran.
+
+## Cara menjalankan (lokal)
+
+Syarat: Node.js 22+ dan npm (dipakai SQLite bawaan Node, jadi tidak ada modul native yang perlu di-build).
+
+```bash
+npm install
+npm start
+```
+
+Lalu buka http://localhost:3000 di browser.
+
+Data disimpan di SQLite (`data/keuangan.db`, dibuat otomatis saat pertama jalan). Aplikasi mulai kosong — tidak ada data contoh.
+
+Port bisa diubah lewat environment variable:
+
+```bash
+PORT=8080 npm start
+```
+
+## Cara deploy
+
+### Opsi 1 — VPS / server sendiri
+```bash
+git clone <repo-ini>
+cd keuangan
+npm install --production
+npm start
+```
+Jalankan di belakang reverse proxy (Nginx/Caddy) atau dengan process manager seperti `pm2`:
+```bash
+npm install -g pm2
+pm2 start server.js --name keuangan
+```
+
+### Opsi 2 — Pterodactyl / panel Node.js
+Upload isi folder ini ke container, set Startup Command ke `npm start`, dan pastikan Node.js 22+.
+
+### Opsi 3 — Platform PaaS (Railway, Render, Fly.io, dsb.)
+Deploy sebagai aplikasi Node.js biasa; perintah build `npm install`, perintah start `npm start`. Variabel `PORT` disediakan platform secara otomatis. Perlu diingat: database SQLite tersimpan di file lokal, jadi data tidak ikut tersimpan kalau server dihapus/dibuat ulang tanpa volume persisten.
+
+## Struktur proyek
+
+```
+keuangan/
+├── server.js           # Backend Express + SQLite + export PDF/Excel
+├── package.json
+├── README.md
+├── .gitignore
+├── data/               # Database SQLite (dibuat otomatis, tidak ikut git)
+│   └── keuangan.db
+└── public/
+    ├── index.html      # Tampilan aplikasi
+    ├── style.css       # Tema (termasuk mode gelap)
+    └── app.js          # Logika frontend (fetch ke API)
+```
+
+## API (ringkas)
+
+| Endpoint | Keterangan |
+| --- | --- |
+| `GET /api/health` | Cek server hidup |
+| `GET /api/summary?month=YYYY-MM` | Ringkasan dashboard |
+| `GET/POST/PUT/DELETE /api/employees` | Karyawan |
+| `GET/POST/PUT/DELETE /api/jobs` | Pekerjaan |
+| `GET/POST/PUT/DELETE /api/assignments` | Penugasan & hitung upah (`PUT` dengan `paid` mengatur transaksi upah otomatis) |
+| `GET/POST/PUT/DELETE /api/loans` | Bon & utang (`PUT` dengan `settled` menandai lunas) |
+| `GET/POST/DELETE /api/transactions?month=YYYY-MM` | Buku kas |
+| `GET /api/bookkeeping?month=YYYY-MM` | Data pembukuan lengkap |
+| `GET /api/export/excel?month=YYYY-MM` | Unduh pembukuan `.xlsx` |
+| `GET /api/export/pdf?month=YYYY-MM` | Unduh pembukuan `.pdf` |
+
+## Catatan
+
+- Tidak ada data contoh, akun, atau kredensial di dalam proyek ini.
+- Backup: cukup salin file `data/keuangan.db`.

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Manajemen Karyawan &amp; Keuangan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="logo">K</div>
+  <div><h1>Manajemen Karyawan &amp; Keuangan</h1><div class="sub">Upah per pekerjaan • Bon &amp; Utang • Pembukuan</div></div>
+  <div class="spacer"></div>
+  <button class="icon-btn" id="themeBtn" title="Mode gelap/terang">🌙</button>
+</header>
+
+<main class="container">
+  <!-- DASHBOARD -->
+  <section class="view active" id="view-dashboard">
+    <div class="hero">
+      <div class="lbl">Saldo Kas</div>
+      <div class="saldo" id="heroSaldo">Rp0</div>
+      <div class="hero-row">
+        <div class="hero-mini"><div class="l">⬆ Pemasukan bulan ini</div><div class="v" id="heroMasuk">Rp0</div></div>
+        <div class="hero-mini"><div class="l">⬇ Pengeluaran bulan ini</div><div class="v" id="heroKeluar">Rp0</div></div>
+        <div class="hero-mini"><div class="l">💰 Upah belum dibayar</div><div class="v" id="heroUpah">Rp0</div></div>
+      </div>
+    </div>
+    <div class="month-nav">
+      <button class="btn ghost" id="prevMonth">‹</button>
+      <div class="m" id="monthLabel">—</div>
+      <button class="btn ghost" id="nextMonth">›</button>
+      <div class="spacer"></div>
+      <button class="btn ghost" id="btnPdf">⬇ PDF</button>
+      <button class="btn" id="btnXlsx">⬇ Excel</button>
+    </div>
+    <div class="grid">
+      <div class="stat"><div class="l">👥 Karyawan aktif</div><div class="v" id="stKaryawan">0</div></div>
+      <div class="stat"><div class="l">🛠 Pekerjaan berjalan</div><div class="v" id="stJob">0</div></div>
+      <div class="stat"><div class="l">🤝 Bon &amp; utang belum lunas</div><div class="v amber" id="stBon">Rp0</div></div>
+      <div class="stat"><div class="l">📅 Saldo akhir bulan</div><div class="v green" id="stSaldoBulan">Rp0</div></div>
+    </div>
+    <div class="card">
+      <h2>⚠ Upah belum dibayar</h2>
+      <p class="hint">Penugasan yang masih menunggu pembayaran.</p>
+      <div id="unpaidList"><div class="empty">Memuat…</div></div>
+    </div>
+    <div class="card">
+      <h2>🤝 Bon &amp; utang belum lunas</h2>
+      <p class="hint">Catatan bon/utang yang belum ditandai lunas.</p>
+      <div id="unpaidLoanList"><div class="empty">Memuat…</div></div>
+    </div>
+  </section>
+
+  <!-- KARYAWAN -->
+  <section class="view" id="view-karyawan">
+    <div class="section-title">👥 Karyawan</div>
+    <div class="card">
+      <h2>Tambah karyawan</h2>
+      <form id="empForm">
+        <div class="form-row">
+          <div><label>Nama *</label><input name="name" required placeholder="cth: Nama karyawan"></div>
+          <div><label>Jabatan</label><input name="jabatan" placeholder="cth: Tukang, Operator, Admin"></div>
+        </div>
+        <div class="form-row">
+          <div><label>No. HP</label><input name="phone" placeholder="cth: 0812xxxx"></div>
+          <div><label>Status</label><select name="active"><option value="1">Aktif</option><option value="0">Nonaktif</option></select></div>
+        </div>
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan karyawan</button></div>
+      </form>
+    </div>
+    <div id="empList"></div>
+  </section>
+
+  <!-- PEKERJAAN -->
+  <section class="view" id="view-pekerjaan">
+    <div class="section-title">🛠 Pekerjaan</div>
+    <div class="card">
+      <h2>Tambah pekerjaan</h2>
+      <form id="jobForm">
+        <div class="form-row">
+          <div><label>Nama pekerjaan *</label><input name="name" required placeholder="cth: Nama pekerjaan"></div>
+          <div><label>Klien / pelanggan</label><input name="client" placeholder="cth: Pak Andi"></div>
+        </div>
+        <div class="form-row">
+          <div><label>Tanggal</label><input type="date" name="date"></div>
+          <div><label>Status</label><select name="status"><option value="berjalan">Berjalan</option><option value="selesai">Selesai</option></select></div>
+        </div>
+        <label>Deskripsi</label><textarea name="description" rows="2" placeholder="Catatan pekerjaan (opsional)"></textarea>
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan pekerjaan</button></div>
+      </form>
+    </div>
+    <div id="jobList"></div>
+  </section>
+
+  <!-- BON & UTANG -->
+  <section class="view" id="view-bon">
+    <div class="section-title">🤝 Bon &amp; Utang</div>
+    <div class="grid">
+      <div class="stat"><div class="l">Total belum lunas</div><div class="v amber" id="loanTotal">Rp0</div></div>
+      <div class="stat"><div class="l">Bon belum lunas</div><div class="v" id="loanBon">Rp0</div></div>
+      <div class="stat"><div class="l">Utang belum lunas</div><div class="v" id="loanUtang">Rp0</div></div>
+    </div>
+    <div class="card">
+      <h2>Catat bon / utang</h2>
+      <form id="loanForm">
+        <div class="form-row">
+          <div><label>Karyawan *</label><select name="employee_id" id="loanEmp" required></select></div>
+          <div><label>Jenis *</label><select name="kind"><option value="bon">Bon (ambil kas di muka)</option><option value="utang">Utang</option></select></div>
+        </div>
+        <div class="form-row">
+          <div><label>Jumlah (Rp) *</label><input type="number" name="amount" min="1" required placeholder="cth: 200000"></div>
+          <div><label>Tanggal</label><input type="date" name="date"></div>
+        </div>
+        <div class="form-row">
+          <div><label>Pekerjaan terkait (opsional)</label><select name="job_id" id="loanJob"><option value="">— Tidak terkait pekerjaan —</option></select></div>
+          <div><label>Keterangan</label><input name="note" placeholder="cth: Bon untuk kebutuhan keluarga"></div>
+        </div>
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan catatan</button></div>
+      </form>
+    </div>
+    <div class="filters" id="loanFilters">
+      <button data-f="semua" class="active">Semua</button>
+      <button data-f="belum">Belum lunas</button>
+      <button data-f="bon">Bon saja</button>
+      <button data-f="utang">Utang saja</button>
+    </div>
+    <div class="card"><div id="loanList"></div></div>
+  </section>
+
+  <!-- KEUANGAN -->
+  <section class="view" id="view-keuangan">
+    <div class="section-title">💰 Keuangan &amp; Buku Kas</div>
+    <div class="card">
+      <div class="kv"><span>Saldo awal bulan</span><b id="bkAwal">Rp0</b></div>
+      <div class="kv"><span>⬆ Total masuk</span><b id="bkMasuk">Rp0</b></div>
+      <div class="kv"><span>⬇ Total keluar</span><b id="bkKeluar">Rp0</b></div>
+      <div class="kv"><span>Saldo akhir bulan</span><b id="bkAkhir">Rp0</b></div>
+    </div>
+    <div class="card">
+      <h2>Tambah pemasukan / pengeluaran</h2>
+      <form id="txForm">
+        <div class="form-row">
+          <div><label>Tanggal</label><input type="date" name="date"></div>
+          <div><label>Tipe *</label><select name="type"><option value="masuk">Pemasukan</option><option value="keluar">Pengeluaran</option></select></div>
+        </div>
+        <div class="form-row">
+          <div><label>Kategori</label><input name="category" placeholder="cth: Penjualan, Bahan, Operasional"></div>
+          <div><label>Jumlah (Rp) *</label><input type="number" name="amount" min="1" required placeholder="cth: 500000"></div>
+        </div>
+        <label>Keterangan *</label><input name="description" required placeholder="cth: Pembayaran klien renovasi dapur">
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan transaksi</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Ekspor pembukuan</h2>
+      <p class="hint">Unduh pembukuan bulan yang dipilih — ringkasan, buku kas, upah karyawan, dan bon &amp; utang.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn" id="btnPdf2">⬇ Unduh PDF</button>
+        <button class="btn" id="btnXlsx2">⬇ Unduh Excel</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Buku kas bulan ini</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Tanggal</th><th>Keterangan</th><th>Masuk</th><th>Keluar</th><th>Saldo</th><th></th></tr></thead>
+        <tbody id="txBody"></tbody>
+      </table></div>
+    </div>
+  </section>
+</main>
+
+<nav class="tabs">
+  <button data-view="dashboard" class="active"><span class="ic">📊</span>Dashboard</button>
+  <button data-view="karyawan"><span class="ic">👥</span>Karyawan</button>
+  <button data-view="pekerjaan"><span class="ic">🛠</span>Pekerjaan</button>
+  <button data-view="bon"><span class="ic">🤝</span>Bon &amp; Utang</button>
+  <button data-view="keuangan"><span class="ic">💰</span>Keuangan</button>
+</nav>
+
+<dialog id="assignDlg">
+  <form method="dialog" id="assignForm">
+    <div class="dlg-body">
+      <h3>Tugaskan karyawan</h3>
+      <p class="hint" id="assignJobName"></p>
+      <input type="hidden" name="job_id">
+      <label>Karyawan *</label><select name="employee_id" id="assignEmp" required></select>
+      <label>Mode bayar *</label>
+      <select name="mode" id="assignMode">
+        <option value="pcs" selected>Per pcs (borongan)</option>
+        <option value="hari">Per hari</option>
+        <option value="jam">Per jam</option>
+        <option value="unit">Per unit / borongan</option>
+      </select>
+      <div class="form-row">
+        <div><label id="qtyLabel">Ambil berapa pcs *</label><input type="number" name="qty" id="assignQty" min="0" step="any" required value="0"></div>
+        <div><label id="rateLabel">Bayar per pcs (Rp) *</label><input type="number" name="rate" id="assignRate" min="0" required value="0"></div>
+      </div>
+      <div class="total-box" id="assignTotal">Total: Rp0</div>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="assignCancel">Batal</button>
+        <button class="btn" type="submit">Simpan penugasan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editEmpDlg">
+  <form method="dialog" id="editEmpForm">
+    <div class="dlg-body">
+      <h3>Edit karyawan</h3>
+      <input type="hidden" name="id">
+      <label>Nama *</label><input name="name" required>
+      <div class="form-row">
+        <div><label>Jabatan</label><input name="jabatan"></div>
+        <div><label>No. HP</label><input name="phone"></div>
+      </div>
+      <label>Status</label><select name="active"><option value="1">Aktif</option><option value="0">Nonaktif</option></select>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editEmpCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

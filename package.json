@@ -1,0 +1,1 @@
+{"dependencies":{"exceljs":"^4.4.0","express":"^4.21.2","pdfkit":"^0.17.1"},"description":"Manajemen Karyawan & Keuangan — hitung upah per pekerjaan (per pcs/hari/jam/unit), bon & utang, dan pembukuan dengan export PDF/Excel.","license":"MIT","main":"server.js","name":"keuangan","scripts":{"start":"node server.js"},"version":"1.0.0","engines":{"node":">=22"}}

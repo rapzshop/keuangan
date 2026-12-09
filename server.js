@@ -1,0 +1,562 @@
+// Manajemen Karyawan & Keuangan
+// Server: Express + SQLite bawaan Node (node:sqlite). Tanpa build step, tanpa modul native.
+// Jalankan: npm install && npm start  ->  http://localhost:3000
+const express = require('express');
+const path = require('path');
+const fs = require('fs');
+const { DatabaseSync } = require('node:sqlite'); // SQLite bawaan Node 22+, tanpa modul native
+const ExcelJS = require('exceljs');
+const PDFDocument = require('pdfkit');
+
+const PORT = process.env.PORT || 3000;
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'keuangan.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS employees (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  jabatan TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  client TEXT DEFAULT '',
+  description TEXT DEFAULT '',
+  date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'berjalan',
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL DEFAULT 'pcs',
+  qty REAL NOT NULL DEFAULT 0,
+  rate INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  paid INTEGER NOT NULL DEFAULT 0,
+  paid_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('masuk','keluar')),
+  category TEXT DEFAULT '',
+  description TEXT NOT NULL,
+  amount INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  ref_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE TABLE IF NOT EXISTS loans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('bon','utang')),
+  amount INTEGER NOT NULL DEFAULT 0,
+  date TEXT NOT NULL,
+  job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+  note TEXT DEFAULT '',
+  settled INTEGER NOT NULL DEFAULT 0,
+  settled_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
+CREATE INDEX IF NOT EXISTS idx_asg_job ON assignments(job_id);
+CREATE INDEX IF NOT EXISTS idx_asg_emp ON assignments(employee_id);
+CREATE INDEX IF NOT EXISTS idx_loan_emp ON loans(employee_id);
+`);
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const today = () => new Date().toISOString().slice(0, 10);
+const monthOf = (d) => (d || today()).slice(0, 7);
+const money = (n) => 'Rp' + Number(n || 0).toLocaleString('id-ID');
+const esc = (v) => (v == null ? '' : String(v));
+const q = (sql, ...args) => db.prepare(sql);
+
+// ---------- helpers ----------
+function syncWageTransaction(a) {
+  // a: assignment row (dengan total). Paid -> ada transaksi upah; unpaid -> hapus.
+  q(`DELETE FROM transactions WHERE source='upah' AND ref_id=?`).run(a.id);
+  if (a.paid) {
+    const emp = q(`SELECT name FROM employees WHERE id=?`).get(a.employee_id);
+    const job = q(`SELECT name FROM jobs WHERE id=?`).get(a.job_id);
+    q(`INSERT INTO transactions (date,type,category,description,amount,source,ref_id)
+       VALUES (?,?,?,?,?,'upah',?)`).run(
+      a.paid_at || today(), 'keluar', 'Upah Karyawan',
+      `Upah ${emp ? emp.name : ''} — ${job ? job.name : ''}`, a.total, a.id);
+  }
+}
+
+function employeeStats(id) {
+  const r = q(`SELECT COALESCE(SUM(total),0) AS total,
+    COALESCE(SUM(CASE WHEN paid=1 THEN total ELSE 0 END),0) AS sudah,
+    COALESCE(SUM(CASE WHEN paid=0 THEN total ELSE 0 END),0) AS belum,
+    COUNT(*) AS job_count FROM assignments WHERE employee_id=?`).get(id);
+  const l = q(`SELECT COALESCE(SUM(amount),0) AS bon FROM loans WHERE employee_id=? AND settled=0`).get(id);
+  return { total_upah: r.total, sudah_dibayar: r.sudah, belum_dibayar: r.belum, job_count: r.job_count, bon_belum_lunas: l.bon };
+}
+
+function jobStats(id) {
+  const r = q(`SELECT COALESCE(SUM(total),0) AS total,
+    COALESCE(SUM(CASE WHEN paid=1 THEN total ELSE 0 END),0) AS sudah,
+    COALESCE(SUM(CASE WHEN paid=0 THEN total ELSE 0 END),0) AS belum,
+    COUNT(*) AS n FROM assignments WHERE job_id=?`).get(id);
+  return { total_upah: r.total, sudah_dibayar: r.sudah, belum_dibayar: r.belum, count: r.n };
+}
+
+function monthRange(month) {
+  const start = month + '-01';
+  const [y, m] = month.split('-').map(Number);
+  const end = new Date(y, m, 0).toISOString().slice(0, 10); // hari terakhir bulan
+  return { start, end };
+}
+
+function bookkeeping(month) {
+  const { start, end } = monthRange(month);
+  const opening = q(`SELECT COALESCE(SUM(CASE WHEN type='masuk' THEN amount ELSE -amount END),0) AS v
+    FROM transactions WHERE date < ?`).get(start).v;
+  const rows = q(`SELECT * FROM transactions WHERE date BETWEEN ? AND ? ORDER BY date ASC, id ASC`).all(start, end);
+  const masuk = rows.filter(r => r.type === 'masuk').reduce((s, r) => s + r.amount, 0);
+  const keluar = rows.filter(r => r.type === 'keluar').reduce((s, r) => s + r.amount, 0);
+  let saldo = opening;
+  const kas = rows.map(r => {
+    saldo += r.type === 'masuk' ? r.amount : -r.amount;
+    return { ...r, saldo_berjalan: saldo };
+  });
+  return { month, saldo_awal: opening, masuk, keluar, saldo_akhir: opening + masuk - keluar, kas };
+}
+
+// ---------- health & summary ----------
+app.get('/api/health', (req, res) => res.json({ ok: true, status: 'ok', time: new Date().toISOString() }));
+
+app.get('/api/summary', (req, res) => {
+  const month = req.query.month || monthOf(today());
+  const bk = bookkeeping(month);
+  const upahBelum = q(`SELECT COALESCE(SUM(total),0) AS v FROM assignments WHERE paid=0`).get().v;
+  const bonBelum = q(`SELECT COALESCE(SUM(amount),0) AS v FROM loans WHERE settled=0`).get().v;
+  const saldoTotal = q(`SELECT COALESCE(SUM(CASE WHEN type='masuk' THEN amount ELSE -amount END),0) AS v FROM transactions`).get().v;
+  res.json({
+    month, saldo: saldoTotal, masuk_bulan: bk.masuk, keluar_bulan: bk.keluar,
+    saldo_awal_bulan: bk.saldo_awal, saldo_akhir_bulan: bk.saldo_akhir,
+    upah_belum_dibayar: upahBelum, bon_belum_lunas: bonBelum,
+    karyawan_aktif: q(`SELECT COUNT(*) AS v FROM employees WHERE active=1`).get().v,
+    pekerjaan_berjalan: q(`SELECT COUNT(*) AS v FROM jobs WHERE status='berjalan'`).get().v,
+    total_karyawan: q(`SELECT COUNT(*) AS v FROM employees`).get().v,
+    total_pekerjaan: q(`SELECT COUNT(*) AS v FROM jobs`).get().v,
+  });
+});
+
+// ---------- employees ----------
+app.get('/api/employees', (req, res) => {
+  const rows = q(`SELECT * FROM employees ORDER BY active DESC, name ASC`).all();
+  res.json(rows.map(e => ({ ...e, active: !!e.active, ...employeeStats(e.id) })));
+});
+app.post('/api/employees', (req, res) => {
+  const { name, jabatan = '', phone = '', active = 1 } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'Nama karyawan wajib diisi' });
+  const r = q(`INSERT INTO employees (name,jabatan,phone,active) VALUES (?,?,?,?)`)
+    .run(String(name).trim(), jabatan, phone, active ? 1 : 0);
+  res.status(201).json(q(`SELECT * FROM employees WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.put('/api/employees/:id', (req, res) => {
+  const { name, jabatan = '', phone = '', active } = req.body || {};
+  const cur = q(`SELECT * FROM employees WHERE id=?`).get(req.params.id);
+  if (!cur) return res.status(404).json({ error: 'Karyawan tidak ditemukan' });
+  q(`UPDATE employees SET name=?, jabatan=?, phone=?, active=? WHERE id=?`).run(
+    name != null ? String(name).trim() : cur.name, jabatan, phone,
+    active == null ? cur.active : (active ? 1 : 0), req.params.id);
+  res.json(q(`SELECT * FROM employees WHERE id=?`).get(req.params.id));
+});
+app.delete('/api/employees/:id', (req, res) => {
+  // hapus dulu transaksi upah terkait penugasannya agar kas konsisten
+  const asg = q(`SELECT id FROM assignments WHERE employee_id=?`).all(req.params.id);
+  asg.forEach(a => q(`DELETE FROM transactions WHERE source='upah' AND ref_id=?`).run(a.id));
+  q(`DELETE FROM employees WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- jobs ----------
+app.get('/api/jobs', (req, res) => {
+  const rows = q(`SELECT * FROM jobs ORDER BY date DESC, id DESC`).all();
+  res.json(rows.map(j => ({ ...j, ...jobStats(j.id) })));
+});
+app.post('/api/jobs', (req, res) => {
+  const { name, client = '', description = '', date = today(), status = 'berjalan' } = req.body || {};
+  if (!name || !String(name).trim()) return res.status(400).json({ error: 'Nama pekerjaan wajib diisi' });
+  const r = q(`INSERT INTO jobs (name,client,description,date,status) VALUES (?,?,?,?,?)`)
+    .run(String(name).trim(), client, description, date, status);
+  res.status(201).json(q(`SELECT * FROM jobs WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.put('/api/jobs/:id', (req, res) => {
+  const cur = q(`SELECT * FROM jobs WHERE id=?`).get(req.params.id);
+  if (!cur) return res.status(404).json({ error: 'Pekerjaan tidak ditemukan' });
+  const b = req.body || {};
+  q(`UPDATE jobs SET name=?, client=?, description=?, date=?, status=? WHERE id=?`).run(
+    b.name != null ? String(b.name).trim() : cur.name,
+    b.client != null ? b.client : cur.client,
+    b.description != null ? b.description : cur.description,
+    b.date || cur.date, b.status || cur.status, req.params.id);
+  res.json(q(`SELECT * FROM jobs WHERE id=?`).get(req.params.id));
+});
+app.delete('/api/jobs/:id', (req, res) => {
+  const asg = q(`SELECT id FROM assignments WHERE job_id=?`).all(req.params.id);
+  asg.forEach(a => q(`DELETE FROM transactions WHERE source='upah' AND ref_id=?`).run(a.id));
+  q(`DELETE FROM jobs WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- assignments ----------
+app.get('/api/assignments', (req, res) => {
+  let rows;
+  if (req.query.job_id) rows = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+    FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
+    WHERE a.job_id=? ORDER BY a.id ASC`).all(req.query.job_id);
+  else if (req.query.employee_id) rows = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+    FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
+    WHERE a.employee_id=? ORDER BY a.id ASC`).all(req.query.employee_id);
+  else rows = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+    FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
+    ORDER BY a.id DESC`).all();
+  res.json(rows.map(a => ({ ...a, paid: !!a.paid })));
+});
+app.post('/api/assignments', (req, res) => {
+  const { job_id, employee_id, mode = 'pcs', qty = 0, rate = 0 } = req.body || {};
+  if (!job_id || !employee_id) return res.status(400).json({ error: 'Pekerjaan dan karyawan wajib dipilih' });
+  const total = Math.round(Number(qty || 0) * Number(rate || 0));
+  const r = q(`INSERT INTO assignments (job_id,employee_id,mode,qty,rate,total) VALUES (?,?,?,?,?,?)`)
+    .run(job_id, employee_id, mode, Number(qty || 0), Math.round(Number(rate || 0)), total);
+  res.status(201).json(q(`SELECT * FROM assignments WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.put('/api/assignments/:id', (req, res) => {
+  const cur = q(`SELECT * FROM assignments WHERE id=?`).get(req.params.id);
+  if (!cur) return res.status(404).json({ error: 'Penugasan tidak ditemukan' });
+  const b = req.body || {};
+  const mode = b.mode || cur.mode;
+  const qty = b.qty != null ? Number(b.qty) : cur.qty;
+  const rate = b.rate != null ? Math.round(Number(b.rate)) : cur.rate;
+  const total = Math.round(qty * rate);
+  let paid = cur.paid, paid_at = cur.paid_at;
+  if (b.paid != null) {
+    paid = b.paid ? 1 : 0;
+    paid_at = paid ? (b.paid_at || today()) : null;
+  }
+  q(`UPDATE assignments SET mode=?, qty=?, rate=?, total=?, paid=?, paid_at=? WHERE id=?`)
+    .run(mode, qty, rate, total, paid, paid_at, req.params.id);
+  const updated = q(`SELECT * FROM assignments WHERE id=?`).get(req.params.id);
+  syncWageTransaction(updated);
+  res.json({ ...updated, paid: !!updated.paid });
+});
+app.delete('/api/assignments/:id', (req, res) => {
+  q(`DELETE FROM transactions WHERE source='upah' AND ref_id=?`).run(req.params.id);
+  q(`DELETE FROM assignments WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- loans (bon & utang) ----------
+app.get('/api/loans', (req, res) => {
+  const f = req.query.filter || 'semua';
+  let where = '1=1';
+  if (f === 'belum') where = 'l.settled=0';
+  if (f === 'bon') where = "l.kind='bon'";
+  if (f === 'utang') where = "l.kind='utang'";
+  const rows = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
+    FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id
+    WHERE ${where} ORDER BY l.settled ASC, l.date DESC, l.id DESC`).all();
+  const totalBelum = q(`SELECT COALESCE(SUM(amount),0) AS v FROM loans WHERE settled=0`).get().v;
+  const bonBelum = q(`SELECT COALESCE(SUM(amount),0) AS v FROM loans WHERE settled=0 AND kind='bon'`).get().v;
+  const utangBelum = q(`SELECT COALESCE(SUM(amount),0) AS v FROM loans WHERE settled=0 AND kind='utang'`).get().v;
+  res.json({ rows: rows.map(l => ({ ...l, settled: !!l.settled })), total_belum_lunas: totalBelum, bon_belum: bonBelum, utang_belum: utangBelum });
+});
+app.post('/api/loans', (req, res) => {
+  const { employee_id, kind = 'bon', amount = 0, date = today(), job_id = null, note = '' } = req.body || {};
+  if (!employee_id) return res.status(400).json({ error: 'Karyawan wajib dipilih' });
+  if (!amount || Number(amount) <= 0) return res.status(400).json({ error: 'Jumlah harus lebih dari 0' });
+  const r = q(`INSERT INTO loans (employee_id,kind,amount,date,job_id,note) VALUES (?,?,?,?,?,?)`)
+    .run(employee_id, kind, Math.round(Number(amount)), date, job_id || null, note);
+  res.status(201).json(q(`SELECT * FROM loans WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.put('/api/loans/:id', (req, res) => {
+  const cur = q(`SELECT * FROM loans WHERE id=?`).get(req.params.id);
+  if (!cur) return res.status(404).json({ error: 'Catatan tidak ditemukan' });
+  const b = req.body || {};
+  const settled = b.settled != null ? (b.settled ? 1 : 0) : cur.settled;
+  q(`UPDATE loans SET settled=?, settled_at=? WHERE id=?`)
+    .run(settled, settled ? (b.settled_at || today()) : null, req.params.id);
+  res.json({ ...q(`SELECT * FROM loans WHERE id=?`).get(req.params.id), settled: !!settled });
+});
+app.delete('/api/loans/:id', (req, res) => {
+  q(`DELETE FROM loans WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- transactions / buku kas ----------
+app.get('/api/transactions', (req, res) => {
+  const month = req.query.month || monthOf(today());
+  const bk = bookkeeping(month);
+  res.json(bk);
+});
+app.post('/api/transactions', (req, res) => {
+  const { date = today(), type, category = '', description = '', amount = 0 } = req.body || {};
+  if (!['masuk', 'keluar'].includes(type)) return res.status(400).json({ error: 'Tipe harus masuk/keluar' });
+  if (!description || !String(description).trim()) return res.status(400).json({ error: 'Keterangan wajib diisi' });
+  if (!amount || Number(amount) <= 0) return res.status(400).json({ error: 'Jumlah harus lebih dari 0' });
+  const r = q(`INSERT INTO transactions (date,type,category,description,amount,source) VALUES (?,?,?,?,?,'manual')`)
+    .run(date, type, category, String(description).trim(), Math.round(Number(amount)));
+  res.status(201).json(q(`SELECT * FROM transactions WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.delete('/api/transactions/:id', (req, res) => {
+  const cur = q(`SELECT * FROM transactions WHERE id=?`).get(req.params.id);
+  if (!cur) return res.status(404).json({ error: 'Transaksi tidak ditemukan' });
+  if (cur.source === 'upah') return res.status(400).json({ error: 'Upah otomatis — ubah status lunas pada penugasan, bukan di sini' });
+  q(`DELETE FROM transactions WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/bookkeeping', (req, res) => {
+  const month = req.query.month || monthOf(today());
+  const bk = bookkeeping(month);
+  const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+    FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
+    ORDER BY a.id ASC`).all().map(a => ({ ...a, paid: !!a.paid }));
+  const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
+    FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id
+    ORDER BY l.date ASC, l.id ASC`).all().map(l => ({ ...l, settled: !!l.settled }));
+  const totalUpah = wages.reduce((s, a) => s + a.total, 0);
+  const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
+  res.json({ ...bk, wages, loans, total_upah: totalUpah, upah_lunas: upahLunas, upah_belum: totalUpah - upahLunas });
+});
+
+// ---------- export: Excel ----------
+const GREEN = '14532D', GREEN2 = '166534', LIGHT = 'DCFCE7', STRIPE = 'F0FDF4';
+function styleHeader(row) {
+  row.eachCell(c => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + GREEN } };
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+  });
+  row.height = 24;
+}
+function styleDataRow(row, i, moneyCols = []) {
+  row.eachCell((c, col) => {
+    c.border = { top: { style: 'thin', color: { argb: 'FFD1D5DB' } }, left: { style: 'thin', color: { argb: 'FFD1D5DB' } }, bottom: { style: 'thin', color: { argb: 'FFD1D5DB' } }, right: { style: 'thin', color: { argb: 'FFD1D5DB' } } };
+    if (i % 2 === 0) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + STRIPE } };
+    c.font = { size: 11 };
+    if (moneyCols.includes(col)) c.numFmt = '#,##0';
+  });
+}
+function titleBlock(ws, title, subtitle) {
+  ws.mergeCells('A1:F1');
+  const t = ws.getCell('A1'); t.value = title;
+  t.font = { bold: true, size: 16, color: { argb: 'FF' + GREEN } };
+  ws.mergeCells('A2:F2');
+  const s = ws.getCell('A2'); s.value = subtitle;
+  s.font = { size: 11, color: { argb: 'FF6B7280' } };
+  ws.getRow(1).height = 24; ws.getRow(2).height = 18;
+}
+function monthLabel(month) {
+  const [y, m] = month.split('-');
+  const names = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  return `${names[Number(m) - 1]} ${y}`;
+}
+
+app.get('/api/export/excel', async (req, res) => {
+  try {
+    const month = req.query.month || monthOf(today());
+    const bk = bookkeeping(month);
+    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all();
+    const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
+      FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id ORDER BY l.date ASC, l.id ASC`).all();
+    const totalUpah = wages.reduce((s, a) => s + a.total, 0);
+    const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
+    const printDate = new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'Manajemen Karyawan & Keuangan';
+
+    // --- Ringkasan ---
+    const ws = wb.addWorksheet('Ringkasan');
+    ws.columns = [{ width: 32 }, { width: 24 }, { width: 24 }];
+    titleBlock(ws, 'Ringkasan Keuangan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
+    const hr = ws.addRow(['Keterangan', 'Jumlah (Rp)', 'Catatan']); ws.getRow(3).height = 0; // placeholder replaced below
+    ws.getRow(3).values = ['Keterangan', 'Jumlah (Rp)', 'Catatan'];
+    styleHeader(ws.getRow(3));
+    const sumRows = [
+      ['Saldo awal bulan', bk.saldo_awal, 'Saldo sebelum periode'],
+      ['Total pemasukan bulan ini', bk.masuk, 'Dari Buku Kas'],
+      ['Total pengeluaran bulan ini', bk.keluar, 'Dari Buku Kas'],
+      ['Saldo akhir bulan', bk.saldo_akhir, 'Saldo awal + masuk − keluar'],
+      ['Total upah karyawan', totalUpah, 'Semua penugasan'],
+      ['Upah sudah dibayar', upahLunas, 'Status lunas'],
+      ['Upah belum dibayar', totalUpah - upahLunas, 'Status belum lunas'],
+      ['Bon & utang belum lunas', loans.filter(l => !l.settled).reduce((s, l) => s + l.amount, 0), 'Bon + utang aktif'],
+    ];
+    sumRows.forEach((r, i) => { const row = ws.addRow(r); styleDataRow(row, i, [2]); row.getCell(2).numFmt = '#,##0'; });
+    ws.views = [{ state: 'frozen', ySplit: 3 }];
+    ws.autoFilter = { from: 'A3', to: 'C3' };
+
+    // --- Buku Kas ---
+    const wk = wb.addWorksheet('Buku Kas');
+    wk.columns = [{ width: 14 }, { width: 34 }, { width: 18 }, { width: 18 }, { width: 18 }, { width: 18 }];
+    titleBlock(wk, 'Buku Kas', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
+    wk.getRow(3).values = ['Tanggal', 'Keterangan', 'Kategori', 'Masuk (Rp)', 'Keluar (Rp)', 'Saldo (Rp)'];
+    styleHeader(wk.getRow(3));
+    const firstData = 4;
+    bk.kas.forEach((t, i) => {
+      const row = wk.addRow([t.date, t.description, t.category || '-', t.type === 'masuk' ? t.amount : 0, t.type === 'keluar' ? t.amount : 0, 0]);
+      styleDataRow(row, i, [4, 5, 6]);
+      // Saldo berjalan via rumus: saldo sebelumnya + masuk − keluar
+      const r = firstData + i;
+      row.getCell(6).value = i === 0
+        ? { formula: `${bk.saldo_awal}+D${r}-E${r}` }
+        : { formula: `F${r - 1}+D${r}-E${r}` };
+      row.getCell(1).numFmt = 'dd mmm yyyy';
+    });
+    const lastData = firstData + bk.kas.length - 1;
+    const tot = wk.addRow(['', 'TOTAL', '', { formula: `SUM(D${firstData}:D${lastData})` }, { formula: `SUM(E${firstData}:E${lastData})` }, bk.saldo_akhir]);
+    tot.eachCell(c => { c.font = { bold: true, size: 11 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + LIGHT } }; c.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'double' }, right: { style: 'thin' } }; });
+    tot.getCell(4).numFmt = '#,##0'; tot.getCell(5).numFmt = '#,##0'; tot.getCell(6).numFmt = '#,##0';
+    wk.views = [{ state: 'frozen', ySplit: 3 }];
+    wk.autoFilter = { from: 'A3', to: 'F3' };
+
+    // --- Upah Karyawan ---
+    const wu = wb.addWorksheet('Upah Karyawan');
+    wu.columns = [{ width: 22 }, { width: 26 }, { width: 12 }, { width: 10 }, { width: 16 }, { width: 18 }, { width: 14 }];
+    titleBlock(wu, 'Upah Karyawan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
+    wu.getRow(3).values = ['Karyawan', 'Pekerjaan', 'Mode', 'Jumlah', 'Tarif per Satuan (Rp)', 'Total Upah (Rp)', 'Status'];
+    styleHeader(wu.getRow(3));
+    const modeLabel = { pcs: 'per pcs', hari: 'per hari', jam: 'per jam', unit: 'borongan' };
+    const uFirst = 4;
+    wages.forEach((a, i) => {
+      const row = wu.addRow([a.employee_name, a.job_name, modeLabel[a.mode] || a.mode, a.qty, a.rate, { formula: `D${uFirst + i}*E${uFirst + i}` }, a.paid ? 'Lunas' : 'Belum dibayar']);
+      styleDataRow(row, i, [5, 6]);
+      const sc = row.getCell(7);
+      sc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: a.paid ? 'FFDCFCE7' : 'FFFEE2E2' } };
+      sc.font = { bold: true, color: { argb: a.paid ? 'FF166534' : 'FF991B1B' }, size: 11 };
+    });
+    const uLast = uFirst + wages.length - 1;
+    const ut = wu.addRow(['', 'TOTAL', '', '', '', { formula: `SUM(F${uFirst}:F${uLast})` }, '']);
+    ut.eachCell(c => { c.font = { bold: true, size: 11 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + LIGHT } }; });
+    ut.getCell(6).numFmt = '#,##0';
+    const ul = wu.addRow(['', 'Sudah dibayar', '', '', '', { formula: `SUMIF(G${uFirst}:G${uLast},"Lunas",F${uFirst}:F${uLast})` }, '']);
+    ul.getCell(6).numFmt = '#,##0'; ul.eachCell(c => { c.font = { size: 11 }; });
+    const ub = wu.addRow(['', 'Belum dibayar', '', '', '', { formula: `SUMIF(G${uFirst}:G${uLast},"Belum dibayar",F${uFirst}:F${uLast})` }, '']);
+    ub.getCell(6).numFmt = '#,##0'; ub.eachCell(c => { c.font = { size: 11 }; });
+    wu.views = [{ state: 'frozen', ySplit: 3 }];
+    wu.autoFilter = { from: 'A3', to: 'G3' };
+
+    // --- Bon & Utang ---
+    const wl = wb.addWorksheet('Bon & Utang');
+    wl.columns = [{ width: 14 }, { width: 22 }, { width: 12 }, { width: 26 }, { width: 18 }, { width: 14 }, { width: 24 }];
+    titleBlock(wl, 'Bon & Utang', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
+    wl.getRow(3).values = ['Tanggal', 'Karyawan', 'Jenis', 'Pekerjaan', 'Jumlah (Rp)', 'Status', 'Keterangan'];
+    styleHeader(wl.getRow(3));
+    const lFirst = 4;
+    loans.forEach((l, i) => {
+      const row = wl.addRow([l.date, l.employee_name, l.kind === 'bon' ? 'Bon' : 'Utang', l.job_name || '-', l.amount, l.settled ? 'Lunas' : 'Belum lunas', l.note || '-']);
+      styleDataRow(row, i, [5]);
+      const sc = row.getCell(6);
+      sc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: l.settled ? 'FFDCFCE7' : 'FFFEE2E2' } };
+      sc.font = { bold: true, color: { argb: l.settled ? 'FF166534' : 'FF991B1B' }, size: 11 };
+    });
+    const lLast = lFirst + loans.length - 1;
+    const lt = wl.addRow(['', '', '', 'TOTAL BELUM LUNAS', { formula: `SUMIF(F${lFirst}:F${lLast},"Belum lunas",E${lFirst}:E${lLast})` }, '', '']);
+    lt.eachCell(c => { c.font = { bold: true, size: 11 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + LIGHT } }; });
+    lt.getCell(5).numFmt = '#,##0';
+    wl.views = [{ state: 'frozen', ySplit: 3 }];
+    wl.autoFilter = { from: 'A3', to: 'G3' };
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="pembukuan-${month}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Gagal membuat Excel: ' + e.message }); }
+});
+
+// ---------- export: PDF ----------
+app.get('/api/export/pdf', (req, res) => {
+  try {
+    const month = req.query.month || monthOf(today());
+    const bk = bookkeeping(month);
+    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all();
+    const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
+      FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id ORDER BY l.date ASC, l.id ASC`).all();
+    const totalUpah = wages.reduce((s, a) => s + a.total, 0);
+    const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
+    const printDate = new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="pembukuan-${month}.pdf"`);
+    const doc = new PDFDocument({ margin: 40, size: 'A4' });
+    doc.pipe(res);
+    const W = doc.page.width - 80;
+    let y = 50;
+    const section = (t) => { doc.fillColor('#14532D').fontSize(13).font('Helvetica-Bold').text(t, 40, y); y = doc.y + 8; };
+    const line = () => { doc.strokeColor('#D1D5DB').lineWidth(0.5).moveTo(40, y).lineTo(40 + W, y).stroke(); y += 10; };
+    const table = (heads, widths, rows, moneyIdx = []) => {
+      const x0 = 40, rh = 20;
+      doc.fillColor('#FFFFFF').fontSize(9).font('Helvetica-Bold');
+      doc.fill('#14532D').rect(x0, y, W, rh).fill();
+      let x = x0;
+      heads.forEach((h, i) => { doc.fillColor('#FFFFFF').text(h, x + 4, y + 6, { width: widths[i] - 8 }); x += widths[i]; });
+      y += rh;
+      rows.forEach((r, ri) => {
+        if (y > doc.page.height - 70) { doc.addPage(); y = 50; }
+        if (ri % 2 === 1) doc.fill('#F0FDF4').rect(x0, y, W, rh).fill();
+        doc.fillColor('#111827').font('Helvetica').fontSize(9);
+        let xx = x0;
+        r.forEach((c, i) => { doc.text(String(c), xx + 4, y + 6, { width: widths[i] - 8 }); xx += widths[i]; });
+        y += rh;
+      });
+      y += 6;
+    };
+    const kv = (k, v) => { doc.fillColor('#374151').font('Helvetica').fontSize(10).text(k, 40, y); doc.fillColor('#111827').font('Helvetica-Bold').text(v, 240, y); y = doc.y + 6; };
+
+    doc.fillColor('#14532D').fontSize(20).font('Helvetica-Bold').text('Pembukuan Keuangan', 40, y); y = doc.y + 4;
+    doc.fillColor('#6B7280').fontSize(10).font('Helvetica').text(`Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`, 40, y); y = doc.y + 12;
+    line();
+    section('Ringkasan');
+    kv('Saldo awal bulan', money(bk.saldo_awal));
+    kv('Total pemasukan bulan ini', money(bk.masuk));
+    kv('Total pengeluaran bulan ini', money(bk.keluar));
+    kv('Saldo akhir bulan', money(bk.saldo_akhir));
+    kv('Total upah karyawan', money(totalUpah));
+    kv('Upah sudah dibayar', money(upahLunas));
+    kv('Upah belum dibayar', money(totalUpah - upahLunas));
+    kv('Bon & utang belum lunas', money(loans.filter(l => !l.settled).reduce((s, l) => s + l.amount, 0)));
+    y += 8; line();
+    section('Buku Kas');
+    table(['Tanggal', 'Keterangan', 'Masuk', 'Keluar', 'Saldo'],
+      [70, W - 70 - 90 * 3, 90, 90, 90],
+      bk.kas.map(t => [t.date, t.description, t.type === 'masuk' ? money(t.amount) : '-', t.type === 'keluar' ? money(t.amount) : '-', money(t.saldo_berjalan)]));
+    doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(`Total masuk: ${money(bk.masuk)}   •   Total keluar: ${money(bk.keluar)}   •   Saldo akhir: ${money(bk.saldo_akhir)}`, 40, y); y = doc.y + 10;
+    line();
+    section('Upah Karyawan');
+    table(['Karyawan', 'Pekerjaan', 'Hitungan', 'Total', 'Status'],
+      [110, 130, 110, 90, W - 440],
+      wages.map(a => [a.employee_name, a.job_name, `${a.qty} × ${money(a.rate)}`, money(a.total), a.paid ? 'Lunas' : 'Belum dibayar']));
+    doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(`Total upah: ${money(totalUpah)}   •   Sudah dibayar: ${money(upahLunas)}   •   Belum dibayar: ${money(totalUpah - upahLunas)}`, 40, y); y = doc.y + 10;
+    line();
+    section('Bon & Utang');
+    table(['Tanggal', 'Karyawan', 'Jenis', 'Jumlah', 'Status'],
+      [80, 130, 70, 100, W - 380],
+      loans.map(l => [l.date, l.employee_name, l.kind === 'bon' ? 'Bon' : 'Utang', money(l.amount), l.settled ? 'Lunas' : 'Belum lunas']));
+    doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(`Total belum lunas: ${money(loans.filter(l => !l.settled).reduce((s, l) => s + l.amount, 0))}`, 40, y);
+    doc.end();
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Gagal membuat PDF: ' + e.message }); }
+});
+
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+app.listen(PORT, () => console.log(`Manajemen Karyawan & Keuangan berjalan di http://localhost:${PORT}`));
