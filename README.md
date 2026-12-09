@@ -6,16 +6,18 @@ Aplikasi web untuk mengatur karyawan, menghitung upah per pekerjaan, mencatat bo
 
 - **Dashboard** — saldo kas, pemasukan & pengeluaran bulan berjalan, upah belum dibayar, bon/utang belum lunas, navigasi bulan.
 - **Karyawan** — tambah/edit/hapus karyawan (nama, jabatan, HP, status aktif). Per karyawan tampil total upah, sudah/belum dibayar, jumlah pekerjaan, dan bon/utang belum lunas.
-- **Pekerjaan** — tambah/edit/hapus pekerjaan (nama, klien, tanggal, deskripsi, status berjalan/selesai).
+- **Pekerjaan** — tambah/edit/hapus pekerjaan (nama, klien, tanggal, deskripsi, status berjalan/selesai) plus **target jumlah barang/item yang harus dikerjakan** (opsional). Kartu pekerjaan menampilkan progres keseluruhan (selesai X dari Y item, Z%).
 - **Penugasan / hitung upah** — tugaskan karyawan ke pekerjaan dengan mode bayar:
   - **Per pcs (borongan, default)** — isi jumlah pcs dan bayar per pcs, total otomatis. Contoh: Rp5.000 × 120 pcs = Rp600.000.
   - Per hari, per jam, atau per unit/borongan.
+  - **Progres harian** — tiap penugasan bisa dicatat progresnya per tanggal (mis. hari ini ambil 100, besok update selesai 10): tampil diambil, selesai, sisa, dan persen, lengkap dengan riwayat yang bisa dihapus kalau salah catat.
   - Tandai lunas / batalkan lunas. Saat ditandai lunas, upah otomatis tercatat sebagai pengeluaran di buku kas; saat dibatalkan, pengeluaran itu ikut terhapus.
   - Progress bar pembayaran upah per pekerjaan.
 - **Bon & Utang** — catat bon atau utang per karyawan (jumlah, tanggal, pekerjaan terkait, keterangan), filter Semua / Belum lunas / Bon saja / Utang saja, dan tombol Tandai lunas per catatan. Bon/utang yang belum lunas juga tampil di kartu karyawan dan dashboard.
 - **Keuangan / buku kas** — tambah pemasukan/pengeluaran manual (tanggal, keterangan, kategori, jumlah), daftar per bulan dengan saldo berjalan.
 - **Export pembukuan** — unduh PDF dan Excel untuk bulan yang dipilih:
   - Excel 4 sheet: **Ringkasan**, **Buku Kas**, **Upah Karyawan**, **Bon & Utang**.
+  - Sheet Upah Karyawan punya kolom **Selesai** dan **Target Pekerjaan**; PDF punya kolom **Progres** di rekap upah.
   - Judul + tanggal cetak, header hijau tua teks putih tebal, border semua sel, baris belang, lebar kolom diatur, header bisa di-freeze (freeze panes) dan difilter.
   - Buku Kas punya kolom Masuk dan Keluar terpisah plus kolom Saldo berjalan.
   - Semua total memakai rumus Excel asli (`SUM`, `SUMIF`, tarif × jumlah), jadi ikut berubah kalau angka diedit.
@@ -85,8 +87,10 @@ keuangan/
 | `GET /api/health` | Cek server hidup |
 | `GET /api/summary?month=YYYY-MM` | Ringkasan dashboard |
 | `GET/POST/PUT/DELETE /api/employees` | Karyawan |
-| `GET/POST/PUT/DELETE /api/jobs` | Pekerjaan |
-| `GET/POST/PUT/DELETE /api/assignments` | Penugasan & hitung upah (`PUT` dengan `paid` mengatur transaksi upah otomatis) |
+| `GET/POST/PUT/DELETE /api/jobs` | Pekerjaan (termasuk `target_quantity` = target jumlah barang/item, opsional) |
+| `GET/POST/PUT/DELETE /api/assignments` | Penugasan & hitung upah (`PUT` dengan `paid` mengatur transaksi upah otomatis; `GET` menyertakan `selesai`, `sisa`, `persen`) |
+| `GET/POST /api/assignments/:id/progress` | Riwayat & catat progres harian penugasan (selesai per tanggal) |
+| `DELETE /api/progress/:id` | Hapus satu catatan progres |
 | `GET/POST/PUT/DELETE /api/loans` | Bon & utang (`PUT` dengan `settled` menandai lunas) |
 | `GET/POST/DELETE /api/transactions?month=YYYY-MM` | Buku kas |
 | `GET /api/bookkeeping?month=YYYY-MM` | Data pembukuan lengkap |

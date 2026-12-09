@@ -68,6 +68,9 @@ tr:last-child td{border-bottom:none}
 .emp-stats b{display:block;font-size:14px}
 .progress{height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin-top:8px}
 .progress>div{height:100%;background:var(--green2);border-radius:999px}
+.progress-card{background:var(--green-bg);border:1px solid var(--border);border-radius:12px;padding:12px;margin-top:10px}
+.progress-card .progress{margin-top:8px}
+.progress-history{margin-top:6px}
 .job-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
 .total-box{background:var(--green-bg);border:1px dashed var(--green2);border-radius:12px;padding:12px 14px;font-size:15px;font-weight:800;color:var(--green2);margin-top:12px}
 .tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--card);border-top:1px solid var(--border);display:flex;justify-content:center;padding:8px 6px calc(8px + env(safe-area-inset-bottom))}

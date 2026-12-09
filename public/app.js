@@ -149,14 +149,22 @@ function renderJobs() {
   $('#jobList').innerHTML = jobs.length ? jobs.map(j => {
     const asg = assignments.filter(a => a.job_id === j.id);
     const pct = j.total_upah ? Math.round(j.sudah_dibayar / j.total_upah * 100) : 0;
+    const target = j.target_quantity;
+    const selesaiJob = j.total_selesai || 0;
+    const pctJob = j.persen_selesai;
+    const progressBlock = target
+      ? `<div style="font-size:13px;margin-top:10px">📦 Progres pengerjaan: <b>${selesaiJob} dari ${target} item (${pctJob}%)</b></div>
+         <div class="progress"><div style="width:${pctJob}%"></div></div>`
+      : (selesaiJob ? `<div style="font-size:13px;color:var(--muted);margin-top:10px">📦 Selesai dikerjakan: <b>${selesaiJob} item</b> (tanpa target)</div>` : '');
     return `<div class="card">
       <div class="job-head">
         <div><b style="font-size:16px">${j.name}</b>
-          <div class="sub2" style="color:var(--muted);font-size:13px">${j.client ? 'Klien: ' + j.client + ' • ' : ''}${j.date} • <span class="chip ${j.status === 'selesai' ? 'green' : 'amber'}">${j.status}</span></div>
+          <div class="sub2" style="color:var(--muted);font-size:13px">${j.client ? 'Klien: ' + j.client + ' • ' : ''}${j.date} • <span class="chip ${j.status === 'selesai' ? 'green' : 'amber'}">${j.status}</span>${target ? ` • 🎯 Target ${target} item` : ''}</div>
           ${j.description ? `<div style="font-size:13px;color:var(--muted);margin-top:4px">${j.description}</div>` : ''}
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn small" onclick="openAssign(${j.id})">+ Tugaskan</button>
+          <button class="btn ghost small" onclick="openEditJob(${j.id})">Edit</button>
           <button class="btn ghost small" onclick="toggleJobStatus(${j.id})">${j.status === 'selesai' ? 'Buka lagi' : 'Selesai'}</button>
           <button class="btn danger small" onclick="deleteJob(${j.id})">Hapus</button>
         </div>
@@ -168,19 +176,42 @@ function renderJobs() {
       </div>
       <div class="progress"><div style="width:${pct}%"></div></div>
       <div style="font-size:12px;color:var(--muted);margin-top:4px">${pct}% upah sudah dibayar</div>
+      ${progressBlock}
       ${asg.length ? asg.map(a => `
         <div class="kv"><span><b>${a.employee_name}</b> — ${a.qty} × ${rupiah(a.rate)} ${modeLabel(a.mode)}<br><small style="color:var(--muted)">Total ${rupiah(a.total)}</small></span>
         <span><span class="chip ${a.paid ? 'green' : 'red'}">${a.paid ? 'Lunas' : 'Belum dibayar'}</span>
         <button class="btn ${a.paid ? 'ghost' : ''} small" onclick="markPaid(${a.id},${a.paid ? 0 : 1})">${a.paid ? 'Batalkan lunas' : 'Tandai lunas'}</button>
-        <button class="btn danger small" onclick="deleteAssign(${a.id})">✕</button></span></div>`).join('') : '<div class="empty">Belum ada karyawan yang ditugaskan.</div>'}
+        <button class="btn danger small" onclick="deleteAssign(${a.id})">✕</button></span></div>
+        <div class="progress-card">
+          <div style="font-size:13px">📦 Diambil <b>${a.qty}</b> • Selesai <b>${a.selesai || 0}</b> • Sisa <b>${a.sisa ?? a.qty}</b> (${a.persen || 0}%)</div>
+          <div class="progress"><div style="width:${a.persen || 0}%"></div></div>
+          <div style="margin-top:8px"><button class="btn ghost small" onclick="openProgress(${a.id})">Update progres</button></div>
+        </div>`).join('') : '<div class="empty">Belum ada karyawan yang ditugaskan.</div>'}
     </div>`;
   }).join('') : '<div class="card"><div class="empty">Belum ada pekerjaan. Tambahkan pekerjaan pertama di atas.</div></div>';
 }
 $('#jobForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { await api('/api/jobs', { method: 'POST', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status') }) }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
+  try { await api('/api/jobs', { method: 'POST', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }) }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
+};
+window.openEditJob = id => {
+  const j = jobs.find(x => x.id === id); if (!j) return;
+  const f = $('#editJobForm');
+  f.id.value = j.id; f.name.value = j.name; f.client.value = j.client || ''; f.date.value = j.date || '';
+  f.status.value = j.status; f.description.value = j.description || '';
+  f.target_quantity.value = j.target_quantity || '';
+  $('#editJobDlg').showModal();
+};
+$('#editJobCancel').onclick = () => $('#editJobDlg').close();
+$('#editJobForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    await api('/api/jobs/' + f.get('id'), { method: 'PUT', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date'), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }) });
+    $('#editJobDlg').close(); toast('Pekerjaan diperbarui'); loadAll();
+  } catch (e) { toast(e.message); }
 };
 window.toggleJobStatus = async id => {
   const j = jobs.find(x => x.id === id);
@@ -198,6 +229,44 @@ window.markPaid = async (id, paid) => {
 window.deleteAssign = async id => {
   if (!confirmDlg('Hapus penugasan ini?')) return;
   try { await api('/api/assignments/' + id, { method: 'DELETE' }); toast('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+
+// ---------- progres harian ----------
+async function refreshProgressDialog(assignmentId) {
+  try {
+    const p = await api('/api/assignments/' + assignmentId + '/progress');
+    const a = assignments.find(x => x.id === assignmentId);
+    $('#progressSummary').innerHTML = `<div style="font-size:13px">📦 Diambil <b>${a ? a.qty : ''}</b> • Selesai <b>${p.selesai}</b> • Sisa <b>${p.sisa}</b> (${p.persen}%)</div>
+      <div class="progress"><div style="width:${p.persen}%"></div></div>`;
+    $('#progressHistory').innerHTML = p.entries.length ? p.entries.map(e => `
+      <div class="kv"><span>${e.date}<br><small style="color:var(--muted)">Selesai ${e.qty} item</small></span>
+      <button class="btn danger small" onclick="deleteProgress(${e.id},${assignmentId})">✕</button></div>`).join('')
+      : '<div class="empty">Belum ada catatan progres.</div>';
+  } catch (e) { toast(e.message); }
+}
+window.openProgress = assignmentId => {
+  const a = assignments.find(x => x.id === assignmentId); if (!a) return;
+  const f = $('#progressForm');
+  f.assignment_id.value = assignmentId;
+  f.date.value = todayStr(); f.qty.value = '';
+  $('#progressTitle').textContent = `${a.employee_name} — ${a.job_name} (diambil ${a.qty})`;
+  $('#progressDlg').showModal();
+  refreshProgressDialog(assignmentId);
+};
+$('#progressCancel').onclick = () => $('#progressDlg').close();
+$('#progressForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const assignmentId = Number(f.get('assignment_id'));
+  try {
+    await api('/api/assignments/' + assignmentId + '/progress', { method: 'POST', body: JSON.stringify({ date: f.get('date') || todayStr(), qty: Number(f.get('qty')) }) });
+    f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
+  } catch (e) { toast(e.message); }
+};
+window.deleteProgress = async (id, assignmentId) => {
+  if (!confirmDlg('Hapus catatan progres ini?')) return;
+  try { await api('/api/progress/' + id, { method: 'DELETE' }); toast('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
+  catch (e) { toast(e.message); }
 };
 
 // ---------- penugasan (dialog) ----------

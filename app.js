@@ -23,15 +23,21 @@ const Store = {
   KEY: 'keuangan-data-v1',
   data: null,
   fresh() {
-    return { employees: [], jobs: [], assignments: [], loans: [], transactions: [],
-      seq: { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1 } };
+    return { employees: [], jobs: [], assignments: [], loans: [], transactions: [], progress: [],
+      seq: { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1 } };
   },
   load() {
     try {
       const raw = localStorage.getItem(this.KEY);
       const d = raw ? JSON.parse(raw) : null;
       if (d && Array.isArray(d.employees) && Array.isArray(d.jobs) && Array.isArray(d.assignments)
-        && Array.isArray(d.loans) && Array.isArray(d.transactions) && d.seq) { this.data = d; return d; }
+        && Array.isArray(d.loans) && Array.isArray(d.transactions) && d.seq) {
+        // Migrasi data lama (sebelum fitur progres): tambah array progres + seq + target pekerjaan
+        if (!Array.isArray(d.progress)) d.progress = [];
+        if (!d.seq.progress) d.seq.progress = d.progress.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+        d.jobs.forEach(j => { if (j.target_quantity === undefined) j.target_quantity = null; });
+        this.data = d; return d;
+      }
     } catch (e) { /* data rusak -> mulai kosong */ }
     this.data = this.fresh();
     return this.data;
@@ -41,10 +47,12 @@ const Store = {
   restore(d) {
     if (!d || !Array.isArray(d.employees) || !Array.isArray(d.jobs) || !Array.isArray(d.assignments)
       || !Array.isArray(d.loans) || !Array.isArray(d.transactions)) throw new Error('File cadangan tidak valid');
+    if (!Array.isArray(d.progress)) d.progress = [];
+    if (!d.seq) d.seq = { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1 };
+    d.jobs.forEach(j => { if (j.target_quantity === undefined) j.target_quantity = null; });
     this.data = d;
-    if (!d.seq) d.seq = { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1 };
-    ['employee', 'job', 'assignment', 'loan', 'transaction'].forEach(k => {
-      const col = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions' }[k];
+    ['employee', 'job', 'assignment', 'loan', 'transaction', 'progress'].forEach(k => {
+      const col = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress' }[k];
       const max = d[col].reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
       if (!d.seq[k] || d.seq[k] <= max) d.seq[k] = max + 1;
     });
@@ -70,7 +78,10 @@ const Store = {
   },
   deleteEmployee(id) {
     const asg = this.data.assignments.filter(a => a.employee_id === id);
-    asg.forEach(a => { this.data.transactions = this.data.transactions.filter(t => !(t.source === 'upah' && t.ref_id === a.id)); });
+    asg.forEach(a => {
+      this.data.transactions = this.data.transactions.filter(t => !(t.source === 'upah' && t.ref_id === a.id));
+      this.data.progress = this.data.progress.filter(p => p.assignment_id !== a.id);
+    });
     this.data.assignments = this.data.assignments.filter(a => a.employee_id !== id);
     this.data.loans = this.data.loans.filter(l => l.employee_id !== id);
     this.data.employees = this.data.employees.filter(e => e.id !== id);
@@ -89,9 +100,9 @@ const Store = {
   },
 
   // --- pekerjaan ---
-  addJob({ name, client = '', description = '', date = todayStr(), status = 'berjalan' }) {
+  addJob({ name, client = '', description = '', date = todayStr(), status = 'berjalan', target_quantity = null }) {
     if (!name || !String(name).trim()) throw new Error('Nama pekerjaan wajib diisi');
-    const j = { id: this.nextId('job'), name: String(name).trim(), client, description, date, status };
+    const j = { id: this.nextId('job'), name: String(name).trim(), client, description, date, status, target_quantity: target_quantity ? Number(target_quantity) : null };
     this.data.jobs.push(j); this.save(); return j;
   },
   updateJob(id, b) {
@@ -101,11 +112,15 @@ const Store = {
     if (b.description != null) j.description = b.description;
     if (b.date) j.date = b.date;
     if (b.status) j.status = b.status;
+    if (b.target_quantity !== undefined) j.target_quantity = b.target_quantity ? Number(b.target_quantity) : null;
     this.save(); return j;
   },
   deleteJob(id) {
     const asg = this.data.assignments.filter(a => a.job_id === id);
-    asg.forEach(a => { this.data.transactions = this.data.transactions.filter(t => !(t.source === 'upah' && t.ref_id === a.id)); });
+    asg.forEach(a => {
+      this.data.transactions = this.data.transactions.filter(t => !(t.source === 'upah' && t.ref_id === a.id));
+      this.data.progress = this.data.progress.filter(p => p.assignment_id !== a.id);
+    });
     this.data.assignments = this.data.assignments.filter(a => a.job_id !== id);
     this.data.loans.forEach(l => { if (l.job_id === id) l.job_id = null; });
     this.data.jobs = this.data.jobs.filter(j => j.id !== id);
@@ -115,11 +130,17 @@ const Store = {
     const asg = this.data.assignments.filter(a => a.job_id === id);
     const total = asg.reduce((s, a) => s + a.total, 0);
     const sudah = asg.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
-    return { total_upah: total, sudah_dibayar: sudah, belum_dibayar: total - sudah, count: asg.length };
+    const total_selesai = asg.reduce((s, a) => s + this.assignmentProgress(a.id).selesai, 0);
+    return { total_upah: total, sudah_dibayar: sudah, belum_dibayar: total - sudah, count: asg.length, total_selesai };
   },
   listJobs() {
     return [...this.data.jobs].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
-      .map(j => ({ ...j, ...this.jobStats(j.id) }));
+      .map(j => {
+        const st = this.jobStats(j.id);
+        const target = j.target_quantity || null;
+        const persen = target ? Math.min(100, Math.round(st.total_selesai / target * 100)) : null;
+        return { ...j, target_quantity: target, ...st, persen_selesai: persen };
+      });
   },
 
   // --- penugasan ---
@@ -151,13 +172,43 @@ const Store = {
   },
   deleteAssignment(id) {
     this.data.transactions = this.data.transactions.filter(t => !(t.source === 'upah' && t.ref_id === id));
+    this.data.progress = this.data.progress.filter(p => p.assignment_id !== id);
     this.data.assignments = this.data.assignments.filter(a => a.id !== id);
     this.save();
   },
   listAssignments() {
-    return [...this.data.assignments].sort((a, b) => b.id - a.id).map(a => ({
-      ...a, paid: !!a.paid, employee_name: this.empName(a.employee_id), job_name: this.jobName(a.job_id),
-    }));
+    return [...this.data.assignments].sort((a, b) => b.id - a.id).map(a => {
+      const p = this.assignmentProgress(a.id);
+      return {
+        ...a, paid: !!a.paid, employee_name: this.empName(a.employee_id), job_name: this.jobName(a.job_id),
+        selesai: p.selesai, sisa: p.sisa, persen: p.persen,
+      };
+    });
+  },
+
+  // --- progres harian per penugasan ---
+  assignmentProgress(assignmentId) {
+    const entries = (this.data.progress || []).filter(p => p.assignment_id === assignmentId);
+    const a = this.data.assignments.find(x => x.id === assignmentId);
+    const selesai = entries.reduce((s, p) => s + Number(p.qty || 0), 0);
+    const qty = a ? Number(a.qty || 0) : 0;
+    return { selesai, sisa: Math.max(0, qty - selesai), persen: qty > 0 ? Math.min(100, Math.round(selesai / qty * 100)) : 0, entries };
+  },
+  addProgress(assignmentId, { date = todayStr(), qty = 0 }) {
+    const a = this.data.assignments.find(x => x.id === assignmentId);
+    if (!a) throw new Error('Penugasan tidak ditemukan');
+    if (!qty || Number(qty) <= 0) throw new Error('Jumlah selesai harus lebih dari 0');
+    const p = { id: this.nextId('progress'), assignment_id: assignmentId, date, qty: Number(qty) };
+    this.data.progress.push(p); this.save(); return p;
+  },
+  listProgress(assignmentId) {
+    const p = this.assignmentProgress(assignmentId);
+    return { assignment_id: assignmentId, selesai: p.selesai, sisa: p.sisa, persen: p.persen,
+      entries: [...p.entries].sort((x, y) => y.date.localeCompare(x.date) || y.id - x.id) };
+  },
+  deleteProgress(id) {
+    this.data.progress = this.data.progress.filter(p => p.id !== id);
+    this.save();
   },
 
   // --- bon & utang ---
@@ -234,7 +285,8 @@ const Store = {
   },
   exportData(m) {
     const bk = this.bookkeeping(m);
-    const wages = this.listAssignments().slice().sort((a, b) => a.id - b.id);
+    const wages = this.listAssignments().slice().sort((a, b) => a.id - b.id)
+      .map(a => ({ ...a, job_target: (this.data.jobs.find(j => j.id === a.job_id) || {}).target_quantity || null }));
     const loans = this.listLoans('semua').rows.slice().sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     const totalUpah = wages.reduce((s, a) => s + a.total, 0);
     const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
@@ -369,14 +421,22 @@ function renderJobs() {
   $('#jobList').innerHTML = jobs.length ? jobs.map(j => {
     const asg = assignments.filter(a => a.job_id === j.id);
     const pct = j.total_upah ? Math.round(j.sudah_dibayar / j.total_upah * 100) : 0;
+    const target = j.target_quantity;
+    const selesaiJob = j.total_selesai || 0;
+    const pctJob = j.persen_selesai;
+    const progressBlock = target
+      ? `<div style="font-size:13px;margin-top:10px">📦 Progres pengerjaan: <b>${selesaiJob} dari ${target} item (${pctJob}%)</b></div>
+         <div class="progress"><div style="width:${pctJob}%"></div></div>`
+      : (selesaiJob ? `<div style="font-size:13px;color:var(--muted);margin-top:10px">📦 Selesai dikerjakan: <b>${selesaiJob} item</b> (tanpa target)</div>` : '');
     return `<div class="card">
       <div class="job-head">
         <div><b style="font-size:16px">${esc(j.name)}</b>
-          <div class="sub2" style="color:var(--muted);font-size:13px">${j.client ? 'Klien: ' + esc(j.client) + ' • ' : ''}${esc(j.date)} • <span class="chip ${j.status === 'selesai' ? 'green' : 'amber'}">${esc(j.status)}</span></div>
+          <div class="sub2" style="color:var(--muted);font-size:13px">${j.client ? 'Klien: ' + esc(j.client) + ' • ' : ''}${esc(j.date)} • <span class="chip ${j.status === 'selesai' ? 'green' : 'amber'}">${esc(j.status)}</span>${target ? ` • 🎯 Target ${target} item` : ''}</div>
           ${j.description ? `<div style="font-size:13px;color:var(--muted);margin-top:4px">${esc(j.description)}</div>` : ''}
         </div>
         <div style="display:flex;gap:6px">
           <button class="btn small" onclick="openAssign(${j.id})">+ Tugaskan</button>
+          <button class="btn ghost small" onclick="openEditJob(${j.id})">Edit</button>
           <button class="btn ghost small" onclick="toggleJobStatus(${j.id})">${j.status === 'selesai' ? 'Buka lagi' : 'Selesai'}</button>
           <button class="btn danger small" onclick="deleteJob(${j.id})">Hapus</button>
         </div>
@@ -388,19 +448,42 @@ function renderJobs() {
       </div>
       <div class="progress"><div style="width:${pct}%"></div></div>
       <div style="font-size:12px;color:var(--muted);margin-top:4px">${pct}% upah sudah dibayar</div>
+      ${progressBlock}
       ${asg.length ? asg.map(a => `
         <div class="kv"><span><b>${esc(a.employee_name)}</b> — ${a.qty} × ${rupiah(a.rate)} ${modeLabel(a.mode)}<br><small style="color:var(--muted)">Total ${rupiah(a.total)}</small></span>
         <span><span class="chip ${a.paid ? 'green' : 'red'}">${a.paid ? 'Lunas' : 'Belum dibayar'}</span>
         <button class="btn ${a.paid ? 'ghost' : ''} small" onclick="markPaid(${a.id},${a.paid ? 0 : 1})">${a.paid ? 'Batalkan lunas' : 'Tandai lunas'}</button>
-        <button class="btn danger small" onclick="deleteAssign(${a.id})">✕</button></span></div>`).join('') : '<div class="empty">Belum ada karyawan yang ditugaskan.</div>'}
+        <button class="btn danger small" onclick="deleteAssign(${a.id})">✕</button></span></div>
+        <div class="progress-card">
+          <div style="font-size:13px">📦 Diambil <b>${a.qty}</b> • Selesai <b>${a.selesai || 0}</b> • Sisa <b>${a.sisa ?? a.qty}</b> (${a.persen || 0}%)</div>
+          <div class="progress"><div style="width:${a.persen || 0}%"></div></div>
+          <div style="margin-top:8px"><button class="btn ghost small" onclick="openProgress(${a.id})">Update progres</button></div>
+        </div>`).join('') : '<div class="empty">Belum ada karyawan yang ditugaskan.</div>'}
     </div>`;
   }).join('') : '<div class="card"><div class="empty">Belum ada pekerjaan. Tambahkan pekerjaan pertama di atas.</div></div>';
 }
 $('#jobForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { Store.addJob({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status') }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
+  try { Store.addJob({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
+};
+window.openEditJob = id => {
+  const j = jobs.find(x => x.id === id); if (!j) return;
+  const f = $('#editJobForm');
+  f.id.value = j.id; f.name.value = j.name; f.client.value = j.client || ''; f.date.value = j.date || '';
+  f.status.value = j.status; f.description.value = j.description || '';
+  f.target_quantity.value = j.target_quantity || '';
+  $('#editJobDlg').showModal();
+};
+$('#editJobCancel').onclick = () => $('#editJobDlg').close();
+$('#editJobForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try {
+    Store.updateJob(Number(f.get('id')), { name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date'), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null });
+    $('#editJobDlg').close(); toast('Pekerjaan diperbarui'); loadAll();
+  } catch (e) { toast(e.message); }
 };
 window.toggleJobStatus = id => {
   const j = jobs.find(x => x.id === id);
@@ -418,6 +501,44 @@ window.markPaid = (id, paid) => {
 window.deleteAssign = id => {
   if (!confirmDlg('Hapus penugasan ini?')) return;
   try { Store.deleteAssignment(id); toast('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+
+// ---------- progres harian ----------
+function refreshProgressDialog(assignmentId) {
+  try {
+    const p = Store.listProgress(assignmentId);
+    const a = assignments.find(x => x.id === assignmentId);
+    $('#progressSummary').innerHTML = `<div style="font-size:13px">📦 Diambil <b>${a ? a.qty : ''}</b> • Selesai <b>${p.selesai}</b> • Sisa <b>${p.sisa}</b> (${p.persen}%)</div>
+      <div class="progress"><div style="width:${p.persen}%"></div></div>`;
+    $('#progressHistory').innerHTML = p.entries.length ? p.entries.map(e => `
+      <div class="kv"><span>${esc(e.date)}<br><small style="color:var(--muted)">Selesai ${e.qty} item</small></span>
+      <button class="btn danger small" onclick="deleteProgress(${e.id},${assignmentId})">✕</button></div>`).join('')
+      : '<div class="empty">Belum ada catatan progres.</div>';
+  } catch (e) { toast(e.message); }
+}
+window.openProgress = assignmentId => {
+  const a = assignments.find(x => x.id === assignmentId); if (!a) return;
+  const f = $('#progressForm');
+  f.assignment_id.value = assignmentId;
+  f.date.value = todayStr(); f.qty.value = '';
+  $('#progressTitle').textContent = `${a.employee_name} — ${a.job_name} (diambil ${a.qty})`;
+  $('#progressDlg').showModal();
+  refreshProgressDialog(assignmentId);
+};
+$('#progressCancel').onclick = () => $('#progressDlg').close();
+$('#progressForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const assignmentId = Number(f.get('assignment_id'));
+  try {
+    Store.addProgress(assignmentId, { date: f.get('date') || todayStr(), qty: Number(f.get('qty')) });
+    f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
+  } catch (e) { toast(e.message); }
+};
+window.deleteProgress = (id, assignmentId) => {
+  if (!confirmDlg('Hapus catatan progres ini?')) return;
+  try { Store.deleteProgress(id); toast('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
+  catch (e) { toast(e.message); }
 };
 
 // ---------- penugasan (dialog) ----------
@@ -551,11 +672,11 @@ function xStyleDataRow(row, i, moneyCols = []) {
     if (moneyCols.includes(col)) c.numFmt = '#,##0';
   });
 }
-function xTitleBlock(ws, title, subtitle) {
-  ws.mergeCells('A1:F1');
+function xTitleBlock(ws, title, subtitle, lastCol = 'F') {
+  ws.mergeCells(`A1:${lastCol}1`);
   const t = ws.getCell('A1'); t.value = title;
   t.font = { bold: true, size: 16, color: { argb: 'FF' + GREEN } };
-  ws.mergeCells('A2:F2');
+  ws.mergeCells(`A2:${lastCol}2`);
   const s = ws.getCell('A2'); s.value = subtitle;
   s.font = { size: 11, color: { argb: 'FF6B7280' } };
   ws.getRow(1).height = 24; ws.getRow(2).height = 18;
@@ -615,13 +736,13 @@ async function exportExcel() {
 
     // --- Upah Karyawan ---
     const wu = wb.addWorksheet('Upah Karyawan');
-    wu.columns = [{ width: 22 }, { width: 26 }, { width: 12 }, { width: 10 }, { width: 16 }, { width: 18 }, { width: 14 }];
-    xTitleBlock(wu, 'Upah Karyawan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
-    wu.getRow(3).values = ['Karyawan', 'Pekerjaan', 'Mode', 'Jumlah', 'Tarif per Satuan (Rp)', 'Total Upah (Rp)', 'Status'];
+    wu.columns = [{ width: 22 }, { width: 26 }, { width: 12 }, { width: 10 }, { width: 16 }, { width: 18 }, { width: 14 }, { width: 12 }, { width: 16 }];
+    xTitleBlock(wu, 'Upah Karyawan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`, 'I');
+    wu.getRow(3).values = ['Karyawan', 'Pekerjaan', 'Mode', 'Jumlah', 'Tarif per Satuan (Rp)', 'Total Upah (Rp)', 'Status', 'Selesai', 'Target Pekerjaan'];
     xStyleHeader(wu.getRow(3));
     const uFirst = 4;
     bk.wages.forEach((a, i) => {
-      const row = wu.addRow([a.employee_name, a.job_name, modeLabel(a.mode), a.qty, a.rate, { formula: `D${uFirst + i}*E${uFirst + i}` }, a.paid ? 'Lunas' : 'Belum dibayar']);
+      const row = wu.addRow([a.employee_name, a.job_name, modeLabel(a.mode), a.qty, a.rate, { formula: `D${uFirst + i}*E${uFirst + i}` }, a.paid ? 'Lunas' : 'Belum dibayar', a.selesai, a.job_target || '-']);
       xStyleDataRow(row, i, [5, 6]);
       const sc = row.getCell(7);
       sc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: a.paid ? 'FFDCFCE7' : 'FFFEE2E2' } };
@@ -636,7 +757,7 @@ async function exportExcel() {
     const ub = wu.addRow(['', 'Belum dibayar', '', '', '', { formula: `SUMIF(G${uFirst}:G${uLast},"Belum dibayar",F${uFirst}:F${uLast})` }, '']);
     ub.getCell(6).numFmt = '#,##0'; ub.eachCell(c => { c.font = { size: 11 }; });
     wu.views = [{ state: 'frozen', ySplit: 3 }];
-    wu.autoFilter = { from: 'A3', to: 'G3' };
+    wu.autoFilter = { from: 'A3', to: 'I3' };
 
     // --- Bon & Utang ---
     const wl = wb.addWorksheet('Bon & Utang');
@@ -723,9 +844,9 @@ function exportPdf() {
     doc.text(`Total masuk: ${rupiah(bk.masuk)}   •   Total keluar: ${rupiah(bk.keluar)}   •   Saldo akhir: ${rupiah(bk.saldo_akhir)}`, 40, y); y += 16;
     line();
     section('Upah Karyawan');
-    table(['Karyawan', 'Pekerjaan', 'Hitungan', 'Total', 'Status'],
-      [110, 130, 110, 90, W - 440],
-      bk.wages.map(a => [a.employee_name, a.job_name, `${a.qty} × ${rupiah(a.rate)}`, rupiah(a.total), a.paid ? 'Lunas' : 'Belum dibayar']));
+    table(['Karyawan', 'Pekerjaan', 'Hitungan', 'Progres', 'Total', 'Status'],
+      [100, 110, 90, 70, 80, W - 450],
+      bk.wages.map(a => [a.employee_name, a.job_name, `${a.qty} × ${rupiah(a.rate)}`, `${a.selesai}/${a.qty}`, rupiah(a.total), a.paid ? 'Lunas' : 'Belum dibayar']));
     doc.setTextColor(17, 24, 39); doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
     doc.text(`Total upah: ${rupiah(bk.total_upah)}   •   Sudah dibayar: ${rupiah(bk.upah_lunas)}   •   Belum dibayar: ${rupiah(bk.upah_belum)}`, 40, y); y += 16;
     line();

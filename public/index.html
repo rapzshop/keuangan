@@ -88,6 +88,10 @@
           <div><label>Tanggal</label><input type="date" name="date"></div>
           <div><label>Status</label><select name="status"><option value="berjalan">Berjalan</option><option value="selesai">Selesai</option></select></div>
         </div>
+        <div class="form-row">
+          <div><label>Jumlah barang / item yang harus dikerjakan (opsional)</label><input type="number" name="target_quantity" min="1" step="any" placeholder="cth: 500 (boleh dikosongkan)"></div>
+          <div><label>&nbsp;</label><div class="hint" style="margin:0">Target total barang/item pekerjaan ini. Progres tiap karyawan dihitung terhadap target ini.</div></div>
+        </div>
         <label>Deskripsi</label><textarea name="description" rows="2" placeholder="Catatan pekerjaan (opsional)"></textarea>
         <div class="dlg-actions"><button class="btn" type="submit">+ Simpan pekerjaan</button></div>
       </form>
@@ -222,6 +226,50 @@
         <button class="btn ghost" type="button" id="editEmpCancel">Batal</button>
         <button class="btn" type="submit">Simpan perubahan</button>
       </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editJobDlg">
+  <form method="dialog" id="editJobForm">
+    <div class="dlg-body">
+      <h3>Edit pekerjaan</h3>
+      <input type="hidden" name="id">
+      <label>Nama pekerjaan *</label><input name="name" required>
+      <div class="form-row">
+        <div><label>Klien / pelanggan</label><input name="client"></div>
+        <div><label>Tanggal</label><input type="date" name="date"></div>
+      </div>
+      <div class="form-row">
+        <div><label>Status</label><select name="status"><option value="berjalan">Berjalan</option><option value="selesai">Selesai</option></select></div>
+        <div><label>Jumlah barang / item yang harus dikerjakan (opsional)</label><input type="number" name="target_quantity" min="1" step="any" placeholder="cth: 500 (boleh dikosongkan)"></div>
+      </div>
+      <label>Deskripsi</label><textarea name="description" rows="2"></textarea>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editJobCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="progressDlg">
+  <form method="dialog" id="progressForm">
+    <div class="dlg-body">
+      <h3>Update progres</h3>
+      <p class="hint" id="progressTitle"></p>
+      <input type="hidden" name="assignment_id">
+      <div class="progress-card" id="progressSummary" style="margin-top:0"></div>
+      <div class="form-row">
+        <div><label>Tanggal *</label><input type="date" name="date" required></div>
+        <div><label>Selesai berapa hari ini? *</label><input type="number" name="qty" min="0.01" step="any" required placeholder="cth: 10"></div>
+      </div>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="progressCancel">Batal</button>
+        <button class="btn" type="submit">+ Catat progres</button>
+      </div>
+      <h3 style="margin-top:18px">Riwayat progres</h3>
+      <div id="progressHistory"><div class="empty">Memuat…</div></div>
     </div>
   </form>
 </dialog>

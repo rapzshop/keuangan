@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   description TEXT DEFAULT '',
   date TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'berjalan',
+  target_quantity REAL,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS assignments (
@@ -67,11 +68,22 @@ CREATE TABLE IF NOT EXISTS loans (
   settled_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+CREATE TABLE IF NOT EXISTS progress_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  qty REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
 CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_asg_job ON assignments(job_id);
 CREATE INDEX IF NOT EXISTS idx_asg_emp ON assignments(employee_id);
 CREATE INDEX IF NOT EXISTS idx_loan_emp ON loans(employee_id);
+CREATE INDEX IF NOT EXISTS idx_prog_asg ON progress_entries(assignment_id);
 `);
+// Migrasi ringan untuk DB lama (dibuat sebelum fitur progres ada)
+const jobCols = db.prepare(`PRAGMA table_info(jobs)`).all();
+if (!jobCols.some(c => c.name === 'target_quantity')) db.exec(`ALTER TABLE jobs ADD COLUMN target_quantity REAL`);
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -111,7 +123,26 @@ function jobStats(id) {
     COALESCE(SUM(CASE WHEN paid=1 THEN total ELSE 0 END),0) AS sudah,
     COALESCE(SUM(CASE WHEN paid=0 THEN total ELSE 0 END),0) AS belum,
     COUNT(*) AS n FROM assignments WHERE job_id=?`).get(id);
-  return { total_upah: r.total, sudah_dibayar: r.sudah, belum_dibayar: r.belum, count: r.n };
+  const s = q(`SELECT COALESCE(SUM(pe.qty),0) AS selesai FROM progress_entries pe
+    JOIN assignments a ON a.id=pe.assignment_id WHERE a.job_id=?`).get(id);
+  return { total_upah: r.total, sudah_dibayar: r.sudah, belum_dibayar: r.belum, count: r.n, total_selesai: s.selesai };
+}
+
+// Progres pengerjaan per penugasan: selesai = jumlah entry progres, sisa = diambil − selesai.
+function assignmentProgress(id) {
+  const r = q(`SELECT COALESCE(SUM(qty),0) AS selesai FROM progress_entries WHERE assignment_id=?`).get(id);
+  return r.selesai;
+}
+function withProgress(a) {
+  const selesai = assignmentProgress(a.id);
+  const sisa = Math.max(0, (a.qty || 0) - selesai);
+  const persen = a.qty > 0 ? Math.min(100, Math.round(selesai / a.qty * 100)) : 0;
+  return { ...a, paid: !!a.paid, selesai, sisa, persen };
+}
+function jobProgress(j) {
+  const st = jobStats(j.id);
+  const persen = j.target_quantity ? Math.min(100, Math.round(st.total_selesai / j.target_quantity * 100)) : null;
+  return { ...j, ...st, persen_selesai: persen };
 }
 
 function monthRange(month) {
@@ -188,25 +219,32 @@ app.delete('/api/employees/:id', (req, res) => {
 // ---------- jobs ----------
 app.get('/api/jobs', (req, res) => {
   const rows = q(`SELECT * FROM jobs ORDER BY date DESC, id DESC`).all();
-  res.json(rows.map(j => ({ ...j, ...jobStats(j.id) })));
+  res.json(rows.map(j => jobProgress(j)));
 });
+const parseTarget = (v, fallback = null) => {
+  if (v == null || v === '') return null; // kosong = tanpa target (boleh dikosongkan)
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
 app.post('/api/jobs', (req, res) => {
-  const { name, client = '', description = '', date = today(), status = 'berjalan' } = req.body || {};
+  const { name, client = '', description = '', date = today(), status = 'berjalan', target_quantity = null } = req.body || {};
   if (!name || !String(name).trim()) return res.status(400).json({ error: 'Nama pekerjaan wajib diisi' });
-  const r = q(`INSERT INTO jobs (name,client,description,date,status) VALUES (?,?,?,?,?)`)
-    .run(String(name).trim(), client, description, date, status);
+  const r = q(`INSERT INTO jobs (name,client,description,date,status,target_quantity) VALUES (?,?,?,?,?,?)`)
+    .run(String(name).trim(), client, description, date, status, parseTarget(target_quantity));
   res.status(201).json(q(`SELECT * FROM jobs WHERE id=?`).get(Number(r.lastInsertRowid)));
 });
 app.put('/api/jobs/:id', (req, res) => {
   const cur = q(`SELECT * FROM jobs WHERE id=?`).get(req.params.id);
   if (!cur) return res.status(404).json({ error: 'Pekerjaan tidak ditemukan' });
   const b = req.body || {};
-  q(`UPDATE jobs SET name=?, client=?, description=?, date=?, status=? WHERE id=?`).run(
+  q(`UPDATE jobs SET name=?, client=?, description=?, date=?, status=?, target_quantity=? WHERE id=?`).run(
     b.name != null ? String(b.name).trim() : cur.name,
     b.client != null ? b.client : cur.client,
     b.description != null ? b.description : cur.description,
-    b.date || cur.date, b.status || cur.status, req.params.id);
-  res.json(q(`SELECT * FROM jobs WHERE id=?`).get(req.params.id));
+    b.date || cur.date, b.status || cur.status,
+    b.target_quantity !== undefined ? parseTarget(b.target_quantity, cur.target_quantity) : cur.target_quantity,
+    req.params.id);
+  res.json(jobProgress(q(`SELECT * FROM jobs WHERE id=?`).get(req.params.id)));
 });
 app.delete('/api/jobs/:id', (req, res) => {
   const asg = q(`SELECT id FROM assignments WHERE job_id=?`).all(req.params.id);
@@ -227,7 +265,7 @@ app.get('/api/assignments', (req, res) => {
   else rows = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
     FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
     ORDER BY a.id DESC`).all();
-  res.json(rows.map(a => ({ ...a, paid: !!a.paid })));
+  res.json(rows.map(a => withProgress(a)));
 });
 app.post('/api/assignments', (req, res) => {
   const { job_id, employee_id, mode = 'pcs', qty = 0, rate = 0 } = req.body || {};
@@ -259,6 +297,28 @@ app.put('/api/assignments/:id', (req, res) => {
 app.delete('/api/assignments/:id', (req, res) => {
   q(`DELETE FROM transactions WHERE source='upah' AND ref_id=?`).run(req.params.id);
   q(`DELETE FROM assignments WHERE id=?`).run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- progres harian per penugasan ----------
+app.get('/api/assignments/:id/progress', (req, res) => {
+  const a = q(`SELECT * FROM assignments WHERE id=?`).get(req.params.id);
+  if (!a) return res.status(404).json({ error: 'Penugasan tidak ditemukan' });
+  const entries = q(`SELECT * FROM progress_entries WHERE assignment_id=? ORDER BY date DESC, id DESC`).all(req.params.id);
+  const wp = withProgress(a);
+  res.json({ assignment_id: a.id, selesai: wp.selesai, sisa: wp.sisa, persen: wp.persen, entries });
+});
+app.post('/api/assignments/:id/progress', (req, res) => {
+  const a = q(`SELECT * FROM assignments WHERE id=?`).get(req.params.id);
+  if (!a) return res.status(404).json({ error: 'Penugasan tidak ditemukan' });
+  const { date = today(), qty = 0 } = req.body || {};
+  if (!qty || Number(qty) <= 0) return res.status(400).json({ error: 'Jumlah selesai harus lebih dari 0' });
+  const r = q(`INSERT INTO progress_entries (assignment_id,date,qty) VALUES (?,?,?)`)
+    .run(req.params.id, date, Number(qty));
+  res.status(201).json(q(`SELECT * FROM progress_entries WHERE id=?`).get(Number(r.lastInsertRowid)));
+});
+app.delete('/api/progress/:id', (req, res) => {
+  q(`DELETE FROM progress_entries WHERE id=?`).run(req.params.id);
   res.json({ ok: true });
 });
 
@@ -325,9 +385,9 @@ app.delete('/api/transactions/:id', (req, res) => {
 app.get('/api/bookkeeping', (req, res) => {
   const month = req.query.month || monthOf(today());
   const bk = bookkeeping(month);
-  const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
+  const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name, j.target_quantity AS job_target
     FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id
-    ORDER BY a.id ASC`).all().map(a => ({ ...a, paid: !!a.paid }));
+    ORDER BY a.id ASC`).all().map(a => withProgress(a));
   const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
     FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id
     ORDER BY l.date ASC, l.id ASC`).all().map(l => ({ ...l, settled: !!l.settled }));
@@ -355,11 +415,11 @@ function styleDataRow(row, i, moneyCols = []) {
     if (moneyCols.includes(col)) c.numFmt = '#,##0';
   });
 }
-function titleBlock(ws, title, subtitle) {
-  ws.mergeCells('A1:F1');
+function titleBlock(ws, title, subtitle, lastCol = 'F') {
+  ws.mergeCells(`A1:${lastCol}1`);
   const t = ws.getCell('A1'); t.value = title;
   t.font = { bold: true, size: 16, color: { argb: 'FF' + GREEN } };
-  ws.mergeCells('A2:F2');
+  ws.mergeCells(`A2:${lastCol}2`);
   const s = ws.getCell('A2'); s.value = subtitle;
   s.font = { size: 11, color: { argb: 'FF6B7280' } };
   ws.getRow(1).height = 24; ws.getRow(2).height = 18;
@@ -374,8 +434,9 @@ app.get('/api/export/excel', async (req, res) => {
   try {
     const month = req.query.month || monthOf(today());
     const bk = bookkeeping(month);
-    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
-      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all();
+    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name, j.target_quantity AS job_target
+      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all()
+      .map(a => withProgress(a));
     const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
       FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id ORDER BY l.date ASC, l.id ASC`).all();
     const totalUpah = wages.reduce((s, a) => s + a.total, 0);
@@ -431,14 +492,14 @@ app.get('/api/export/excel', async (req, res) => {
 
     // --- Upah Karyawan ---
     const wu = wb.addWorksheet('Upah Karyawan');
-    wu.columns = [{ width: 22 }, { width: 26 }, { width: 12 }, { width: 10 }, { width: 16 }, { width: 18 }, { width: 14 }];
-    titleBlock(wu, 'Upah Karyawan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`);
-    wu.getRow(3).values = ['Karyawan', 'Pekerjaan', 'Mode', 'Jumlah', 'Tarif per Satuan (Rp)', 'Total Upah (Rp)', 'Status'];
+    wu.columns = [{ width: 22 }, { width: 26 }, { width: 12 }, { width: 10 }, { width: 16 }, { width: 18 }, { width: 14 }, { width: 12 }, { width: 16 }];
+    titleBlock(wu, 'Upah Karyawan', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`, 'I');
+    wu.getRow(3).values = ['Karyawan', 'Pekerjaan', 'Mode', 'Jumlah', 'Tarif per Satuan (Rp)', 'Total Upah (Rp)', 'Status', 'Selesai', 'Target Pekerjaan'];
     styleHeader(wu.getRow(3));
     const modeLabel = { pcs: 'per pcs', hari: 'per hari', jam: 'per jam', unit: 'borongan' };
     const uFirst = 4;
     wages.forEach((a, i) => {
-      const row = wu.addRow([a.employee_name, a.job_name, modeLabel[a.mode] || a.mode, a.qty, a.rate, { formula: `D${uFirst + i}*E${uFirst + i}` }, a.paid ? 'Lunas' : 'Belum dibayar']);
+      const row = wu.addRow([a.employee_name, a.job_name, modeLabel[a.mode] || a.mode, a.qty, a.rate, { formula: `D${uFirst + i}*E${uFirst + i}` }, a.paid ? 'Lunas' : 'Belum dibayar', a.selesai, a.job_target || '-']);
       styleDataRow(row, i, [5, 6]);
       const sc = row.getCell(7);
       sc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: a.paid ? 'FFDCFCE7' : 'FFFEE2E2' } };
@@ -453,7 +514,7 @@ app.get('/api/export/excel', async (req, res) => {
     const ub = wu.addRow(['', 'Belum dibayar', '', '', '', { formula: `SUMIF(G${uFirst}:G${uLast},"Belum dibayar",F${uFirst}:F${uLast})` }, '']);
     ub.getCell(6).numFmt = '#,##0'; ub.eachCell(c => { c.font = { size: 11 }; });
     wu.views = [{ state: 'frozen', ySplit: 3 }];
-    wu.autoFilter = { from: 'A3', to: 'G3' };
+    wu.autoFilter = { from: 'A3', to: 'I3' };
 
     // --- Bon & Utang ---
     const wl = wb.addWorksheet('Bon & Utang');
@@ -488,8 +549,9 @@ app.get('/api/export/pdf', (req, res) => {
   try {
     const month = req.query.month || monthOf(today());
     const bk = bookkeeping(month);
-    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name
-      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all();
+    const wages = q(`SELECT a.*, e.name AS employee_name, j.name AS job_name, j.target_quantity AS job_target
+      FROM assignments a JOIN employees e ON e.id=a.employee_id JOIN jobs j ON j.id=a.job_id ORDER BY a.id ASC`).all()
+      .map(a => withProgress(a));
     const loans = q(`SELECT l.*, e.name AS employee_name, j.name AS job_name
       FROM loans l JOIN employees e ON e.id=l.employee_id LEFT JOIN jobs j ON j.id=l.job_id ORDER BY l.date ASC, l.id ASC`).all();
     const totalUpah = wages.reduce((s, a) => s + a.total, 0);
@@ -543,9 +605,9 @@ app.get('/api/export/pdf', (req, res) => {
     doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(`Total masuk: ${money(bk.masuk)}   •   Total keluar: ${money(bk.keluar)}   •   Saldo akhir: ${money(bk.saldo_akhir)}`, 40, y); y = doc.y + 10;
     line();
     section('Upah Karyawan');
-    table(['Karyawan', 'Pekerjaan', 'Hitungan', 'Total', 'Status'],
-      [110, 130, 110, 90, W - 440],
-      wages.map(a => [a.employee_name, a.job_name, `${a.qty} × ${money(a.rate)}`, money(a.total), a.paid ? 'Lunas' : 'Belum dibayar']));
+    table(['Karyawan', 'Pekerjaan', 'Hitungan', 'Progres', 'Total', 'Status'],
+      [100, 110, 90, 70, 80, W - 450],
+      wages.map(a => [a.employee_name, a.job_name, `${a.qty} × ${money(a.rate)}`, `${a.selesai}/${a.qty}`, money(a.total), a.paid ? 'Lunas' : 'Belum dibayar']));
     doc.fillColor('#111827').font('Helvetica-Bold').fontSize(10).text(`Total upah: ${money(totalUpah)}   •   Sudah dibayar: ${money(upahLunas)}   •   Belum dibayar: ${money(totalUpah - upahLunas)}`, 40, y); y = doc.y + 10;
     line();
     section('Bon & Utang');

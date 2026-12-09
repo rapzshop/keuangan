@@ -30,11 +30,14 @@ Artinya:
 Sama seperti versi server-nya: Dashboard (saldo, pemasukan/pengeluaran bulan
 berjalan, upah belum dibayar, bon/utang belum lunas), Karyawan, Pekerjaan
 dengan hitung upah **per pcs (borongan, default)**, per hari/jam/unit,
-tandai lunas yang otomatis tercatat sebagai pengeluaran, tab Bon & Utang
-dengan status lunas/belum, buku kas dengan saldo berjalan, dan export
-pembukuan ke **PDF dan Excel** (4 sheet: Ringkasan, Buku Kas, Upah Karyawan,
-Bon & Utang — dibuat langsung di browser lewat CDN ExcelJS dan jsPDF, jadi
-butuh koneksi internet saat menekan tombol export).
+**target jumlah barang/item per pekerjaan dan progres harian tiap karyawan**
+(ambil berapa, selesai berapa per tanggal, sisa, dan persen), tandai lunas
+yang otomatis tercatat sebagai pengeluaran, tab Bon & Utang dengan status
+lunas/belum, buku kas dengan saldo berjalan, dan export pembukuan ke **PDF
+dan Excel** (4 sheet: Ringkasan, Buku Kas, Upah Karyawan, Bon & Utang —
+sheet Upah Karyawan punya kolom Selesai dan Target Pekerjaan, PDF punya kolom
+Progres di rekap upah — dibuat langsung di browser lewat CDN ExcelJS dan
+jsPDF, jadi butuh koneksi internet saat menekan tombol export).
 
 ## Versi server (Node.js)
 
