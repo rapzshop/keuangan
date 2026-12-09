@@ -17,6 +17,13 @@ const qtyLabel = m => ({ pcs: 'Ambil berapa pcs', hari: 'Berapa hari', jam: 'Ber
 const rateLabel = m => ({ pcs: 'Bayar per pcs (Rp)', hari: 'Bayar per hari (Rp)', jam: 'Bayar per jam (Rp)', unit: 'Bayar per unit (Rp)' }[m] || 'Tarif (Rp)');
 const monthName = m => { const [y, mo] = m.split('-'); return ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'][Number(mo) - 1] + ' ' + y; };
 const monthLabel = monthName;
+// Angka desimal ala Indonesia: "10,5" -> 10.5 (Number("10,5") = NaN).
+const parseDecimal = v => {
+  if (v == null) return NaN;
+  if (typeof v === 'number') return v;
+  const s = String(v).trim().replace(',', '.');
+  return s === '' ? NaN : Number(s);
+};
 
 // ================= DATA LAYER (localStorage) =================
 const Store = {
@@ -197,8 +204,9 @@ const Store = {
   addProgress(assignmentId, { date = todayStr(), qty = 0 }) {
     const a = this.data.assignments.find(x => x.id === assignmentId);
     if (!a) throw new Error('Penugasan tidak ditemukan');
-    if (!qty || Number(qty) <= 0) throw new Error('Jumlah selesai harus lebih dari 0');
-    const p = { id: this.nextId('progress'), assignment_id: assignmentId, date, qty: Number(qty) };
+    const n = parseDecimal(qty);
+    if (!Number.isFinite(n) || n <= 0) throw new Error('Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)');
+    const p = { id: this.nextId('progress'), assignment_id: assignmentId, date, qty: n };
     this.data.progress.push(p); this.save(); return p;
   },
   listProgress(assignmentId) {
@@ -211,7 +219,90 @@ const Store = {
     this.save();
   },
 
-  // --- bon & utang ---
+  // --- ekspor / impor / bersihkan database (JSON, format sama dengan versi server) ---
+  // Format cadangan (kanonis): { app, version: 1, exported_at,
+  //   employees, jobs, assignments, progress_entries, loans, transactions }
+  // Kunci lama "progress" (cadangan JSON lama) tetap diterima saat impor.
+  exportDatabase() {
+    return {
+      app: 'manajemen-karyawan-keuangan', version: 1, exported_at: new Date().toISOString(),
+      employees: this.data.employees, jobs: this.data.jobs, assignments: this.data.assignments,
+      progress_entries: this.data.progress, loans: this.data.loans, transactions: this.data.transactions,
+    };
+  },
+  validateDatabase(d) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('File cadangan tidak valid: bukan objek JSON');
+    const need = ['employees', 'jobs', 'assignments', 'loans', 'transactions'];
+    for (const k of need) if (!Array.isArray(d[k])) throw new Error(`File cadangan tidak valid: "${k}" harus berupa daftar`);
+    const progress = d.progress_entries !== undefined ? d.progress_entries : (d.progress !== undefined ? d.progress : []);
+    if (!Array.isArray(progress)) throw new Error('File cadangan tidak valid: "progress_entries" harus berupa daftar');
+    const isNum = v => typeof v === 'number' && Number.isFinite(v);
+    const isId = v => isNum(v) && Number.isInteger(v) && v > 0;
+    const ids = (rows, label) => {
+      const s = new Set();
+      rows.forEach((r, i) => {
+        if (!r || typeof r !== 'object') throw new Error(`${label}[${i}] bukan objek`);
+        if (!isId(r.id)) throw new Error(`${label}[${i}] tidak punya id yang valid`);
+        if (s.has(r.id)) throw new Error(`${label} punya id duplikat: ${r.id}`);
+        s.add(r.id);
+      });
+      return s;
+    };
+    const empIds = ids(d.employees, 'employees');
+    const jobIds = ids(d.jobs, 'jobs');
+    const asgIds = ids(d.assignments, 'assignments');
+    ids(progress, 'progress_entries');
+    ids(d.loans, 'loans');
+    ids(d.transactions, 'transactions');
+    d.employees.forEach((e, i) => { if (!e.name || !String(e.name).trim()) throw new Error(`employees[${i}] tidak punya nama`); });
+    d.jobs.forEach((j, i) => {
+      if (!j.name || !String(j.name).trim()) throw new Error(`jobs[${i}] tidak punya nama`);
+      if (j.status != null && !['berjalan', 'selesai'].includes(j.status)) throw new Error(`jobs[${i}] status tidak dikenal: ${j.status}`);
+    });
+    d.assignments.forEach((a, i) => {
+      if (!jobIds.has(a.job_id)) throw new Error(`assignments[${i}] merujuk pekerjaan yang tidak ada (job_id ${a.job_id})`);
+      if (!empIds.has(a.employee_id)) throw new Error(`assignments[${i}] merujuk karyawan yang tidak ada (employee_id ${a.employee_id})`);
+      if (!['pcs', 'hari', 'jam', 'unit'].includes(a.mode)) throw new Error(`assignments[${i}] mode tidak dikenal: ${a.mode}`);
+      if (!isNum(a.qty) || a.qty < 0 || !isNum(a.rate) || a.rate < 0) throw new Error(`assignments[${i}] jumlah/tarif tidak valid`);
+    });
+    progress.forEach((p, i) => {
+      if (!asgIds.has(p.assignment_id)) throw new Error(`progress_entries[${i}] merujuk penugasan yang tidak ada (assignment_id ${p.assignment_id})`);
+      if (!isNum(p.qty) || p.qty <= 0) throw new Error(`progress_entries[${i}] jumlah selesai tidak valid`);
+    });
+    d.loans.forEach((l, i) => {
+      if (!empIds.has(l.employee_id)) throw new Error(`loans[${i}] merujuk karyawan yang tidak ada (employee_id ${l.employee_id})`);
+      if (l.job_id != null && !jobIds.has(l.job_id)) throw new Error(`loans[${i}] merujuk pekerjaan yang tidak ada (job_id ${l.job_id})`);
+      if (!['bon', 'utang'].includes(l.kind)) throw new Error(`loans[${i}] jenis tidak dikenal: ${l.kind}`);
+      if (!isNum(l.amount) || l.amount <= 0) throw new Error(`loans[${i}] jumlah tidak valid`);
+    });
+    d.transactions.forEach((t, i) => {
+      if (!['masuk', 'keluar'].includes(t.type)) throw new Error(`transactions[${i}] tipe tidak dikenal: ${t.type}`);
+      if (!isNum(t.amount) || t.amount < 0) throw new Error(`transactions[${i}] jumlah tidak valid`);
+      if (t.source === 'upah' && t.ref_id != null && !asgIds.has(t.ref_id)) throw new Error(`transactions[${i}] merujuk penugasan yang tidak ada (ref_id ${t.ref_id})`);
+    });
+    const pick = (r, cols) => { const o = {}; cols.forEach(c => { o[c] = r[c] === undefined ? null : r[c]; }); return o; };
+    return {
+      employees: d.employees.map(e => pick(e, ['id', 'name', 'jabatan', 'phone', 'active', 'created_at'])),
+      jobs: d.jobs.map(j => pick(j, ['id', 'name', 'client', 'description', 'date', 'status', 'target_quantity', 'created_at'])),
+      assignments: d.assignments.map(a => pick(a, ['id', 'job_id', 'employee_id', 'mode', 'qty', 'rate', 'total', 'paid', 'paid_at', 'created_at'])),
+      progress: progress.map(p => pick(p, ['id', 'assignment_id', 'date', 'qty', 'created_at'])),
+      loans: d.loans.map(l => pick(l, ['id', 'employee_id', 'kind', 'amount', 'date', 'job_id', 'note', 'settled', 'settled_at', 'created_at'])),
+      transactions: d.transactions.map(t => pick(t, ['id', 'date', 'type', 'category', 'description', 'amount', 'source', 'ref_id', 'created_at'])),
+    };
+  },
+  importDatabase(d) {
+    // Validasi dulu sampai tuntas — data lama baru diganti kalau file valid.
+    const clean = this.validateDatabase(d);
+    const seq = {};
+    const cols = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress' };
+    for (const [k, col] of Object.entries(cols)) {
+      seq[k] = clean[col].reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+    }
+    this.data = { ...clean, seq };
+    this.save();
+    return clean;
+  },
+  clearAll() { this.reset(); },
   addLoan({ employee_id, kind = 'bon', amount = 0, date = todayStr(), job_id = null, note = '' }) {
     if (!employee_id) throw new Error('Karyawan wajib dipilih');
     if (!amount || Number(amount) <= 0) throw new Error('Jumlah harus lebih dari 0');
@@ -530,8 +621,10 @@ $('#progressForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   const assignmentId = Number(f.get('assignment_id'));
+  const qty = parseDecimal(f.get('qty'));
+  if (!Number.isFinite(qty) || qty <= 0) { toast('Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return; }
   try {
-    Store.addProgress(assignmentId, { date: f.get('date') || todayStr(), qty: Number(f.get('qty')) });
+    Store.addProgress(assignmentId, { date: f.get('date') || todayStr(), qty });
     f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
   } catch (e) { toast(e.message); }
 };
@@ -630,27 +723,36 @@ window.deleteTx = id => {
   try { Store.deleteTransaction(id); toast('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
-// ---------- cadangan JSON ----------
-$('#btnBackup').onclick = () => {
-  downloadBlob(new Blob([JSON.stringify(Store.data, null, 2)], { type: 'application/json' }), 'keuangan-cadangan.json');
-  toast('Cadangan diunduh — simpan file JSON ini baik-baik');
+// ---------- data & cadangan database ----------
+function dbSummary(d) {
+  const n = k => (Array.isArray(d[k]) ? d[k].length : 0);
+  const prog = n('progress_entries') || n('progress');
+  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${prog}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}`;
+}
+$('#btnDbExport').onclick = () => {
+  const stamp = new Date().toISOString().slice(0, 10);
+  downloadBlob(new Blob([JSON.stringify(Store.exportDatabase(), null, 2)], { type: 'application/json' }), `keuangan-database-${stamp}.json`);
+  toast('Cadangan database diunduh — simpan file JSON ini baik-baik');
 };
-$('#restoreFile').onchange = ev => {
+$('#dbImportFile').onchange = ev => {
   const file = ev.target.files[0]; if (!file) return;
   const rd = new FileReader();
   rd.onload = () => {
     try {
       const d = JSON.parse(rd.result);
-      if (!confirmDlg('Pulihkan data dari file ini? Data yang ada di browser ini akan diganti.')) return;
-      Store.restore(d); toast('Data dipulihkan'); loadAll();
+      if (!confirmDlg(`Impor database dari file ini? SEMUA data yang ada di browser ini akan diganti dengan isi file:\n\n${dbSummary(d)}\n\nLanjutkan?`)) return;
+      Store.importDatabase(d);
+      toast('Database dipulihkan'); loadAll();
     } catch (e) { toast('Gagal memulihkan: ' + e.message); }
     ev.target.value = '';
   };
   rd.readAsText(file);
 };
-$('#btnWipe').onclick = () => {
-  if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, bon/utang, dan buku kas) di browser ini? Sebaiknya unduh cadangan JSON dulu.')) return;
-  Store.reset(); toast('Semua data dihapus'); loadAll();
+$('#btnDbClear').onclick = () => {
+  // Konfirmasi dua langkah: dua kali confirm() berurutan.
+  if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, bon/utang, dan buku kas) di browser ini? Sebaiknya ekspor cadangan database dulu.')) return;
+  if (!confirmDlg('Yakin? Semua data akan hilang dan TIDAK bisa dikembalikan tanpa file cadangan.')) return;
+  Store.clearAll(); toast('Semua data dihapus'); loadAll();
 };
 
 // ---------- export: Excel (client-side, ExcelJS via CDN) ----------

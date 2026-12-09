@@ -86,8 +86,17 @@ const jobCols = db.prepare(`PRAGMA table_info(jobs)`).all();
 if (!jobCols.some(c => c.name === 'target_quantity')) db.exec(`ALTER TABLE jobs ADD COLUMN target_quantity REAL`);
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Angka desimal ala Indonesia: "10,5" -> 10.5 (koma dibaca sebagai titik desimal).
+// Number("10,5") = NaN, jadi tanpa ini input berkoma selalu ditolak validasi.
+const parseDecimal = (v) => {
+  if (v == null) return NaN;
+  if (typeof v === 'number') return v;
+  const s = String(v).trim().replace(',', '.');
+  return s === '' ? NaN : Number(s);
+};
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthOf = (d) => (d || today()).slice(0, 7);
@@ -312,9 +321,10 @@ app.post('/api/assignments/:id/progress', (req, res) => {
   const a = q(`SELECT * FROM assignments WHERE id=?`).get(req.params.id);
   if (!a) return res.status(404).json({ error: 'Penugasan tidak ditemukan' });
   const { date = today(), qty = 0 } = req.body || {};
-  if (!qty || Number(qty) <= 0) return res.status(400).json({ error: 'Jumlah selesai harus lebih dari 0' });
+  const n = parseDecimal(qty);
+  if (!Number.isFinite(n) || n <= 0) return res.status(400).json({ error: 'Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)' });
   const r = q(`INSERT INTO progress_entries (assignment_id,date,qty) VALUES (?,?,?)`)
-    .run(req.params.id, date, Number(qty));
+    .run(req.params.id, date, n);
   res.status(201).json(q(`SELECT * FROM progress_entries WHERE id=?`).get(Number(r.lastInsertRowid)));
 });
 app.delete('/api/progress/:id', (req, res) => {
@@ -394,6 +404,138 @@ app.get('/api/bookkeeping', (req, res) => {
   const totalUpah = wages.reduce((s, a) => s + a.total, 0);
   const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
   res.json({ ...bk, wages, loans, total_upah: totalUpah, upah_lunas: upahLunas, upah_belum: totalUpah - upahLunas });
+});
+
+// ---------- database: ekspor / impor / bersihkan (JSON, database penuh) ----------
+// Format cadangan (sama persis dengan versi statis di docs/, supaya file bisa
+// dipulihkan di keduanya):
+// { app: 'manajemen-karyawan-keuangan', version: 1, exported_at: <ISO>,
+//   employees: [...], jobs: [...], assignments: [...],
+//   progress_entries: [...], loans: [...], transactions: [...] }
+// Semua baris membawa ID aslinya agar hubungan antar data (penugasan -> upah,
+// progres -> penugasan) tetap utuh setelah impor.
+function validateDatabaseBackup(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('File cadangan tidak valid: bukan objek JSON');
+  const need = ['employees', 'jobs', 'assignments', 'loans', 'transactions'];
+  for (const k of need) if (!Array.isArray(d[k])) throw new Error(`File cadangan tidak valid: "${k}" harus berupa daftar`);
+  const progress = d.progress_entries !== undefined ? d.progress_entries : (d.progress !== undefined ? d.progress : []);
+  if (!Array.isArray(progress)) throw new Error('File cadangan tidak valid: "progress_entries" harus berupa daftar');
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const isId = (v) => isNum(v) && Number.isInteger(v) && v > 0;
+  const ids = (rows, label) => {
+    const s = new Set();
+    rows.forEach((r, i) => {
+      if (!r || typeof r !== 'object') throw new Error(`${label}[${i}] bukan objek`);
+      if (!isId(r.id)) throw new Error(`${label}[${i}] tidak punya id yang valid`);
+      if (s.has(r.id)) throw new Error(`${label} punya id duplikat: ${r.id}`);
+      s.add(r.id);
+    });
+    return s;
+  };
+  const empIds = ids(d.employees, 'employees');
+  const jobIds = ids(d.jobs, 'jobs');
+  const asgIds = ids(d.assignments, 'assignments');
+  ids(progress, 'progress_entries');
+  ids(d.loans, 'loans');
+  ids(d.transactions, 'transactions');
+  d.employees.forEach((e, i) => { if (!e.name || !String(e.name).trim()) throw new Error(`employees[${i}] tidak punya nama`); });
+  d.jobs.forEach((j, i) => {
+    if (!j.name || !String(j.name).trim()) throw new Error(`jobs[${i}] tidak punya nama`);
+    if (j.status != null && !['berjalan', 'selesai'].includes(j.status)) throw new Error(`jobs[${i}] status tidak dikenal: ${j.status}`);
+  });
+  d.assignments.forEach((a, i) => {
+    if (!jobIds.has(a.job_id)) throw new Error(`assignments[${i}] merujuk pekerjaan yang tidak ada (job_id ${a.job_id})`);
+    if (!empIds.has(a.employee_id)) throw new Error(`assignments[${i}] merujuk karyawan yang tidak ada (employee_id ${a.employee_id})`);
+    if (!['pcs', 'hari', 'jam', 'unit'].includes(a.mode)) throw new Error(`assignments[${i}] mode tidak dikenal: ${a.mode}`);
+    if (!isNum(a.qty) || a.qty < 0 || !isNum(a.rate) || a.rate < 0) throw new Error(`assignments[${i}] jumlah/tarif tidak valid`);
+  });
+  progress.forEach((p, i) => {
+    if (!asgIds.has(p.assignment_id)) throw new Error(`progress_entries[${i}] merujuk penugasan yang tidak ada (assignment_id ${p.assignment_id})`);
+    if (!isNum(p.qty) || p.qty <= 0) throw new Error(`progress_entries[${i}] jumlah selesai tidak valid`);
+  });
+  d.loans.forEach((l, i) => {
+    if (!empIds.has(l.employee_id)) throw new Error(`loans[${i}] merujuk karyawan yang tidak ada (employee_id ${l.employee_id})`);
+    if (l.job_id != null && !jobIds.has(l.job_id)) throw new Error(`loans[${i}] merujuk pekerjaan yang tidak ada (job_id ${l.job_id})`);
+    if (!['bon', 'utang'].includes(l.kind)) throw new Error(`loans[${i}] jenis tidak dikenal: ${l.kind}`);
+    if (!isNum(l.amount) || l.amount <= 0) throw new Error(`loans[${i}] jumlah tidak valid`);
+  });
+  d.transactions.forEach((t, i) => {
+    if (!['masuk', 'keluar'].includes(t.type)) throw new Error(`transactions[${i}] tipe tidak dikenal: ${t.type}`);
+    if (!isNum(t.amount) || t.amount < 0) throw new Error(`transactions[${i}] jumlah tidak valid`);
+    if (t.source === 'upah' && t.ref_id != null && !asgIds.has(t.ref_id)) throw new Error(`transactions[${i}] merujuk penugasan yang tidak ada (ref_id ${t.ref_id})`);
+  });
+  // Normalisasi: hanya kolom yang dikenal, sisanya diabaikan.
+  const pick = (r, cols) => { const o = {}; cols.forEach(c => { o[c] = r[c] === undefined ? null : r[c]; }); return o; };
+  return {
+    employees: d.employees.map(e => pick(e, ['id', 'name', 'jabatan', 'phone', 'active', 'created_at'])),
+    jobs: d.jobs.map(j => pick(j, ['id', 'name', 'client', 'description', 'date', 'status', 'target_quantity', 'created_at'])),
+    assignments: d.assignments.map(a => pick(a, ['id', 'job_id', 'employee_id', 'mode', 'qty', 'rate', 'total', 'paid', 'paid_at', 'created_at'])),
+    progress_entries: progress.map(p => pick(p, ['id', 'assignment_id', 'date', 'qty', 'created_at'])),
+    loans: d.loans.map(l => pick(l, ['id', 'employee_id', 'kind', 'amount', 'date', 'job_id', 'note', 'settled', 'settled_at', 'created_at'])),
+    transactions: d.transactions.map(t => pick(t, ['id', 'date', 'type', 'category', 'description', 'amount', 'source', 'ref_id', 'created_at'])),
+  };
+}
+function dumpDatabase() {
+  const all = (t) => q(`SELECT * FROM ${t} ORDER BY id ASC`).all();
+  return {
+    app: 'manajemen-karyawan-keuangan', version: 1, exported_at: new Date().toISOString(),
+    employees: all('employees'), jobs: all('jobs'), assignments: all('assignments'),
+    progress_entries: all('progress_entries'), loans: all('loans'), transactions: all('transactions'),
+  };
+}
+app.get('/api/database/export', (req, res) => {
+  const data = dumpDatabase();
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename="keuangan-database-${stamp}.json"`);
+  res.send(JSON.stringify(data, null, 2));
+});
+app.post('/api/database/import', (req, res) => {
+  let data;
+  try { data = validateDatabaseBackup(req.body || {}); }
+  catch (e) { return res.status(400).json({ error: 'Impor ditolak: ' + e.message }); }
+  // Validasi sudah lolos semua — baru sekarang ganti isi database, dalam satu transaksi.
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec(`DELETE FROM progress_entries; DELETE FROM transactions; DELETE FROM loans;
+      DELETE FROM assignments; DELETE FROM jobs; DELETE FROM employees;`);
+    const ins = (table, cols, rows) => {
+      const st = q(`INSERT INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+      rows.forEach(r => st.run(...cols.map(c => r[c] === undefined ? null : r[c])));
+    };
+    ins('employees', ['id', 'name', 'jabatan', 'phone', 'active', 'created_at'], data.employees);
+    ins('jobs', ['id', 'name', 'client', 'description', 'date', 'status', 'target_quantity', 'created_at'], data.jobs);
+    ins('assignments', ['id', 'job_id', 'employee_id', 'mode', 'qty', 'rate', 'total', 'paid', 'paid_at', 'created_at'], data.assignments);
+    ins('progress_entries', ['id', 'assignment_id', 'date', 'qty', 'created_at'], data.progress_entries);
+    ins('loans', ['id', 'employee_id', 'kind', 'amount', 'date', 'job_id', 'note', 'settled', 'settled_at', 'created_at'], data.loans);
+    ins('transactions', ['id', 'date', 'type', 'category', 'description', 'amount', 'source', 'ref_id', 'created_at'], data.transactions);
+    // Kembalikan penomoran otomatis (AUTOINCREMENT) ke id terbesar tiap tabel.
+    for (const [table, rows] of Object.entries(data)) {
+      const max = rows.reduce((m, r) => Math.max(m, r.id || 0), 0);
+      q(`DELETE FROM sqlite_sequence WHERE name=?`).run(table);
+      q(`INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)`).run(table, max);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* abaikan */ }
+    console.error(e);
+    return res.status(500).json({ error: 'Impor gagal: ' + e.message });
+  }
+  const counts = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, v.length]));
+  res.json({ ok: true, counts });
+});
+app.post('/api/database/clear', (req, res) => {
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec(`DELETE FROM progress_entries; DELETE FROM transactions; DELETE FROM loans;
+      DELETE FROM assignments; DELETE FROM jobs; DELETE FROM employees;
+      DELETE FROM sqlite_sequence;`);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* abaikan */ }
+    return res.status(500).json({ error: 'Gagal membersihkan data: ' + e.message });
+  }
+  res.json({ ok: true });
 });
 
 // ---------- export: Excel ----------

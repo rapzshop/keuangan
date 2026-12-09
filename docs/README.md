@@ -21,9 +21,15 @@ Artinya:
 - Tiap perangkat dan tiap browser punya datanya sendiri — tidak ada
   sinkronisasi antar perangkat dan tidak ada server yang menyimpan datamu.
 - Kalau riwayat/cache browser dihapus, datanya bisa ikut hilang. Karena itu
-  ada tombol **Unduh cadangan (JSON)** di tab Keuangan — unduh berkala dan
-  simpan file-nya. File cadangan bisa dipulihkan lewat **Pulihkan dari JSON**.
-- Tombol **Hapus semua data** menghapus seluruh data di browser ini.
+  ada kartu **Data & cadangan database** di tab Keuangan: **Ekspor database**
+  mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan,
+  penugasan, progres, bon/utang, semua transaksi); **Impor database**
+  memulihkan file itu setelah konfirmasi yang menampilkan isi file (file
+  rusak ditolak sebelum data lama dihapus); **Bersihkan semua data**
+  menghapus seluruh data dengan konfirmasi dua langkah. Format file-nya sama
+  persis dengan versi server, jadi cadangan bisa dipindah antar versi
+  (cadangan lama yang memakai kunci `"progress"` tetap diterima saat impor).
+  Angka desimal boleh ditulis pakai koma, contoh progres `10,5`.
 
 ## Fitur
 

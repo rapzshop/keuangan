@@ -167,6 +167,16 @@
       </div>
     </div>
     <div class="card">
+      <h2>Data &amp; cadangan database</h2>
+      <p class="hint">Ekspor mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, dan semua transaksi). Impor memulihkan file itu — data yang ada diganti setelah konfirmasi yang menampilkan isi file. File cadangan yang rusak ditolak sebelum data lama dihapus.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="btnDbExport">⬇ Ekspor database (JSON)</button>
+        <label class="btn ghost" style="cursor:pointer" for="dbImportFile">↩ Impor database</label>
+        <input type="file" id="dbImportFile" accept="application/json,.json" style="display:none">
+        <button class="btn danger" id="btnDbClear">🗑 Bersihkan semua data</button>
+      </div>
+    </div>
+    <div class="card">
       <h2>Buku kas bulan ini</h2>
       <div class="table-wrap"><table>
         <thead><tr><th>Tanggal</th><th>Keterangan</th><th>Masuk</th><th>Keluar</th><th>Saldo</th><th></th></tr></thead>

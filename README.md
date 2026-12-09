@@ -15,6 +15,7 @@ Aplikasi web untuk mengatur karyawan, menghitung upah per pekerjaan, mencatat bo
   - Progress bar pembayaran upah per pekerjaan.
 - **Bon & Utang** — catat bon atau utang per karyawan (jumlah, tanggal, pekerjaan terkait, keterangan), filter Semua / Belum lunas / Bon saja / Utang saja, dan tombol Tandai lunas per catatan. Bon/utang yang belum lunas juga tampil di kartu karyawan dan dashboard.
 - **Keuangan / buku kas** — tambah pemasukan/pengeluaran manual (tanggal, keterangan, kategori, jumlah), daftar per bulan dengan saldo berjalan.
+- **Data & cadangan database** — di tab Keuangan: **Ekspor database** mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, semua transaksi); **Impor database** memulihkan file itu (konfirmasi menampilkan isi file; file rusak/ditulis sembarangan ditolak sebelum data lama dihapus); **Bersihkan semua data** menghapus seluruh isi database dengan konfirmasi dua langkah. Angka desimal boleh ditulis pakai koma, contoh progres `10,5`.
 - **Export pembukuan** — unduh PDF dan Excel untuk bulan yang dipilih:
   - Excel 4 sheet: **Ringkasan**, **Buku Kas**, **Upah Karyawan**, **Bon & Utang**.
   - Sheet Upah Karyawan punya kolom **Selesai** dan **Target Pekerjaan**; PDF punya kolom **Progres** di rekap upah.
@@ -96,8 +97,31 @@ keuangan/
 | `GET /api/bookkeeping?month=YYYY-MM` | Data pembukuan lengkap |
 | `GET /api/export/excel?month=YYYY-MM` | Unduh pembukuan `.xlsx` |
 | `GET /api/export/pdf?month=YYYY-MM` | Unduh pembukuan `.pdf` |
+| `GET /api/database/export` | Unduh seluruh database sebagai file JSON |
+| `POST /api/database/import` | Pulihkan database dari file JSON cadangan (divalidasi dulu; ditolak kalau rusak/tidak konsisten) |
+| `POST /api/database/clear` | Hapus seluruh isi database |
+
+## Cadangan database (format JSON)
+
+Satu file JSON berisi seluruh database, dengan ID asli tiap baris supaya hubungan antar data tetap utuh:
+
+```json
+{
+  "app": "manajemen-karyawan-keuangan",
+  "version": 1,
+  "exported_at": "2026-12-09T08:00:00.000Z",
+  "employees": [],
+  "jobs": [],
+  "assignments": [],
+  "progress_entries": [],
+  "loans": [],
+  "transactions": []
+}
+```
+
+Format ini sama persis dengan versi statis GitHub Pages (`docs/`), jadi file cadangan dari versi server bisa dipulihkan di versi Pages, begitu juga sebaliknya. Cadangan lama versi Pages yang memakai kunci `"progress"` (bukan `"progress_entries"`) tetap diterima saat impor.
 
 ## Catatan
 
 - Tidak ada data contoh, akun, atau kredensial di dalam proyek ini.
-- Backup: cukup salin file `data/keuangan.db`.
+- Backup: cukup salin file `data/keuangan.db`, atau pakai **Ekspor database** di tab Keuangan.

@@ -166,12 +166,15 @@
         <button class="btn" id="btnPdf2">⬇ Unduh PDF</button>
         <button class="btn" id="btnXlsx2">⬇ Unduh Excel</button>
       </div>
-      <p class="hint" style="margin-top:14px">Cadangan data (tersimpan di browser ini):</p>
+    </div>
+    <div class="card">
+      <h2>Data &amp; cadangan database</h2>
+      <p class="hint">Ekspor mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, dan semua transaksi). Impor memulihkan file itu — data di browser ini diganti setelah konfirmasi yang menampilkan isi file. File cadangan yang rusak ditolak sebelum data lama dihapus. Formatnya sama dengan versi server, jadi cadangan bisa dipindah antar versi.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <button class="btn ghost" id="btnBackup">⬇ Unduh cadangan (JSON)</button>
-        <label class="btn ghost" style="cursor:pointer" for="restoreFile">↩ Pulihkan dari JSON</label>
-        <input type="file" id="restoreFile" accept="application/json,.json" style="display:none">
-        <button class="btn danger" id="btnWipe">🗑 Hapus semua data</button>
+        <button class="btn" id="btnDbExport">⬇ Ekspor database (JSON)</button>
+        <label class="btn ghost" style="cursor:pointer" for="dbImportFile">↩ Impor database</label>
+        <input type="file" id="dbImportFile" accept="application/json,.json" style="display:none">
+        <button class="btn danger" id="btnDbClear">🗑 Bersihkan semua data</button>
       </div>
     </div>
     <div class="card">

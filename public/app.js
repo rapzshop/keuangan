@@ -2,6 +2,13 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const rupiah = n => 'Rp' + Number(n || 0).toLocaleString('id-ID');
+// Angka desimal ala Indonesia: "10,5" -> 10.5 (Number("10,5") = NaN).
+const parseDecimal = v => {
+  if (v == null) return NaN;
+  if (typeof v === 'number') return v;
+  const s = String(v).trim().replace(',', '.');
+  return s === '' ? NaN : Number(s);
+};
 const todayStr = () => new Date().toISOString().slice(0, 10);
 let month = todayStr().slice(0, 7);
 let loanFilter = 'semua';
@@ -258,8 +265,10 @@ $('#progressForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   const assignmentId = Number(f.get('assignment_id'));
+  const qty = parseDecimal(f.get('qty'));
+  if (!Number.isFinite(qty) || qty <= 0) { toast('Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return; }
   try {
-    await api('/api/assignments/' + assignmentId + '/progress', { method: 'POST', body: JSON.stringify({ date: f.get('date') || todayStr(), qty: Number(f.get('qty')) }) });
+    await api('/api/assignments/' + assignmentId + '/progress', { method: 'POST', body: JSON.stringify({ date: f.get('date') || todayStr(), qty }) });
     f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
   } catch (e) { toast(e.message); }
 };
@@ -356,6 +365,49 @@ $('#txForm').onsubmit = async ev => {
 window.deleteTx = async id => {
   if (!confirmDlg('Hapus transaksi ini?')) return;
   try { await api('/api/transactions/' + id, { method: 'DELETE' }); toast('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+
+// ---------- data & cadangan database ----------
+function downloadBlob(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function dbSummary(d) {
+  const n = k => (Array.isArray(d[k]) ? d[k].length : 0);
+  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${n('progress_entries')}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}`;
+}
+$('#btnDbExport').onclick = async () => {
+  try {
+    const r = await fetch('/api/database/export');
+    if (!r.ok) throw new Error('Gagal mengunduh cadangan');
+    const blob = await r.blob();
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadBlob(blob, `keuangan-database-${stamp}.json`);
+    toast('Cadangan database diunduh — simpan file JSON ini baik-baik');
+  } catch (e) { toast(e.message); }
+};
+$('#dbImportFile').onchange = ev => {
+  const file = ev.target.files[0]; if (!file) return;
+  const rd = new FileReader();
+  rd.onload = async () => {
+    try {
+      const d = JSON.parse(rd.result);
+      if (!confirmDlg(`Impor database dari file ini? SEMUA data yang ada sekarang akan diganti dengan isi file:\n\n${dbSummary(d)}\n\nLanjutkan?`)) return;
+      const res = await api('/api/database/import', { method: 'POST', body: JSON.stringify(d) });
+      toast('Database dipulihkan'); loadAll();
+    } catch (e) { toast('Gagal memulihkan: ' + e.message); }
+    ev.target.value = '';
+  };
+  rd.readAsText(file);
+};
+$('#btnDbClear').onclick = async () => {
+  // Konfirmasi dua langkah: dua kali confirm() berurutan.
+  if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, penugasan, progres, bon/utang, dan buku kas)? Sebaiknya ekspor cadangan database dulu.')) return;
+  if (!confirmDlg('Yakin? Semua data akan hilang dan TIDAK bisa dikembalikan tanpa file cadangan.')) return;
+  try { await api('/api/database/clear', { method: 'POST' }); toast('Semua data dihapus'); loadAll(); }
+  catch (e) { toast(e.message); }
 };
 
 // ---------- init ----------
