@@ -14,16 +14,17 @@ Aplikasi web untuk mengatur karyawan, menghitung upah per pekerjaan, mencatat bo
   - Tandai lunas / batalkan lunas. Saat ditandai lunas, upah otomatis tercatat sebagai pengeluaran di buku kas; saat dibatalkan, pengeluaran itu ikut terhapus.
   - Progress bar pembayaran upah per pekerjaan.
 - **Bon & Utang** — catat bon atau utang per karyawan (jumlah, tanggal, pekerjaan terkait, keterangan), filter Semua / Belum lunas / Bon saja / Utang saja, dan tombol Tandai lunas per catatan. Bon/utang yang belum lunas juga tampil di kartu karyawan dan dashboard.
+- **Saldo Owner & Partner** — buat akun saldo bernama bebas dengan tipe **Owner** atau **Partner**; tiap akun menampilkan saldo, total masuk, dan total keluar. Pergerakan saldo bisa ditambah/dikurangi (jumlah boleh pakai koma, contoh `10,5`) dan ditautkan ke **Bon karyawan** (pilih karyawan, opsional pekerjaan) atau **Pekerjaan** (pilih pekerjaan) — pengurangan yang ditautkan ke bon langsung membuat catatan bon untuk karyawan itu dengan jumlah/keterangan yang sama. Pergerakan bisa diedit/dihapus; bon tertaut ikut berubah/terhapus. Di form "Catat bon" ada opsi **dibayar dari saldo partner**: bon langsung dipotong dari akun yang dipilih dan muncul sebagai pergerakan di tab Partner. Total saldo semua akun tampil di dashboard.
 - **Keuangan / buku kas** — tambah pemasukan/pengeluaran manual (tanggal, keterangan, kategori, jumlah), daftar per bulan dengan saldo berjalan.
-- **Data & cadangan database** — di tab Keuangan: **Ekspor database** mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, semua transaksi); **Impor database** memulihkan file itu (konfirmasi menampilkan isi file; file rusak/ditulis sembarangan ditolak sebelum data lama dihapus); **Bersihkan semua data** menghapus seluruh isi database dengan konfirmasi dua langkah. Angka desimal boleh ditulis pakai koma, contoh progres `10,5`.
+- **Data & cadangan database** — di tab Keuangan: **Ekspor database** mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, semua transaksi, akun owner/partner, dan pergerakan saldo); **Impor database** memulihkan file itu (konfirmasi menampilkan isi file; file rusak/ditulis sembarangan ditolak sebelum data lama dihapus; cadangan lama tanpa data partner tetap diterima); **Bersihkan semua data** menghapus seluruh isi database dengan konfirmasi dua langkah. Angka desimal boleh ditulis pakai koma, contoh progres `10,5`.
 - **Export pembukuan** — unduh PDF dan Excel untuk bulan yang dipilih:
-  - Excel 4 sheet: **Ringkasan**, **Buku Kas**, **Upah Karyawan**, **Bon & Utang**.
+  - Excel 5 sheet: **Ringkasan**, **Buku Kas**, **Upah Karyawan**, **Bon & Utang**, **Saldo Partner** (tabel akun + tabel pergerakan dengan tautan, total memakai rumus).
   - Sheet Upah Karyawan punya kolom **Selesai** dan **Target Pekerjaan**; PDF punya kolom **Progres** di rekap upah.
   - Judul + tanggal cetak, header hijau tua teks putih tebal, border semua sel, baris belang, lebar kolom diatur, header bisa di-freeze (freeze panes) dan difilter.
   - Buku Kas punya kolom Masuk dan Keluar terpisah plus kolom Saldo berjalan.
   - Semua total memakai rumus Excel asli (`SUM`, `SUMIF`, tarif × jumlah), jadi ikut berubah kalau angka diedit.
-  - PDF berisi bagian yang sama: ringkasan, buku kas, upah karyawan, bon & utang.
-- **Tampilan** — modern, responsif (nyaman di HP), mode gelap/terang, avatar inisial karyawan, chip status, ikon pemasukan/pengeluaran.
+  - PDF berisi bagian yang sama: ringkasan, buku kas, upah karyawan, bon & utang, saldo owner & partner.
+- **Tampilan** — modern, responsif (nyaman di HP), mode gelap/terang, avatar inisial karyawan, chip status, ikon pemasukan/pengeluaran. Setiap aksi yang berhasil menampilkan toast dengan **animasi centang hijau** (garis SVG yang tergambar); kalau sistem meminta gerakan dikurangi (`prefers-reduced-motion`), centang langsung tampil tanpa animasi.
 
 ## Cara menjalankan (lokal)
 
@@ -86,15 +87,20 @@ keuangan/
 | Endpoint | Keterangan |
 | --- | --- |
 | `GET /api/health` | Cek server hidup |
-| `GET /api/summary?month=YYYY-MM` | Ringkasan dashboard |
+| `GET /api/summary?month=YYYY-MM` | Ringkasan dashboard (termasuk `partners: { total_balance, accounts: [...] }`) |
 | `GET/POST/PUT/DELETE /api/employees` | Karyawan |
 | `GET/POST/PUT/DELETE /api/jobs` | Pekerjaan (termasuk `target_quantity` = target jumlah barang/item, opsional) |
 | `GET/POST/PUT/DELETE /api/assignments` | Penugasan & hitung upah (`PUT` dengan `paid` mengatur transaksi upah otomatis; `GET` menyertakan `selesai`, `sisa`, `persen`) |
 | `GET/POST /api/assignments/:id/progress` | Riwayat & catat progres harian penugasan (selesai per tanggal) |
 | `DELETE /api/progress/:id` | Hapus satu catatan progres |
-| `GET/POST/PUT/DELETE /api/loans` | Bon & utang (`PUT` dengan `settled` menandai lunas) |
+| `GET/POST/PUT/DELETE /api/loans` | Bon & utang (`PUT` dengan `settled` menandai lunas; `POST`/`PUT` menerima `partner_id` opsional — bon dibayar dari saldo partner, pergerakan tertaut dibuat/diubah/dihapus otomatis) |
+| `GET/POST/PUT/DELETE /api/partners` | Akun saldo owner/partner (`GET` menyertakan `total_in`, `total_out`, `balance` per akun) |
+| `GET /api/partners/:id/movements` | Pergerakan saldo satu akun (dengan `link_label`) |
+| `GET /api/partner-movements` | Semua pergerakan saldo (dengan nama akun + `link_label`) |
+| `POST /api/partners/:id/movements` | Tambah/kurangi saldo (`kind` in/out, jumlah boleh pakai koma; `link_type` bon/job — pengurangan bon membuat bon otomatis) |
+| `PUT/DELETE /api/partner-movements/:id` | Ubah/hapus pergerakan (bon tertaut ikut berubah/terhapus) |
 | `GET/POST/DELETE /api/transactions?month=YYYY-MM` | Buku kas |
-| `GET /api/bookkeeping?month=YYYY-MM` | Data pembukuan lengkap |
+| `GET /api/bookkeeping?month=YYYY-MM` | Data pembukuan lengkap (termasuk `partners` dan `partner_movements`) |
 | `GET /api/export/excel?month=YYYY-MM` | Unduh pembukuan `.xlsx` |
 | `GET /api/export/pdf?month=YYYY-MM` | Unduh pembukuan `.pdf` |
 | `GET /api/database/export` | Unduh seluruh database sebagai file JSON |
@@ -107,7 +113,7 @@ Satu file JSON berisi seluruh database, dengan ID asli tiap baris supaya hubunga
 
 ```json
 {
-  "app": "manajemen-karyawan-keuangan",
+  "app": "keuangan",
   "version": 1,
   "exported_at": "2026-12-09T08:00:00.000Z",
   "employees": [],
@@ -115,9 +121,13 @@ Satu file JSON berisi seluruh database, dengan ID asli tiap baris supaya hubunga
   "assignments": [],
   "progress_entries": [],
   "loans": [],
-  "transactions": []
+  "transactions": [],
+  "partners": [],
+  "partner_movements": []
 }
 ```
+
+Tiap bon menyimpan `partner_id` dan `partner_movement_id` (kalau dibayar dari saldo partner), dan tiap pergerakan saldo menyimpan `linked_loan_id` (kalau tertaut ke bon) — jadi hubungan bon ↔ saldo partner tetap utuh setelah ekspor/impor. Impor memvalidasi semua rujukan (pergerakan merujuk akun yang ada, bon tertaut merujuk pergerakan yang ada, dan sebaliknya) sebelum mengganti data.
 
 Format ini sama persis dengan versi statis GitHub Pages (`docs/`), jadi file cadangan dari versi server bisa dipulihkan di versi Pages, begitu juga sebaliknya. Cadangan lama versi Pages yang memakai kunci `"progress"` (bukan `"progress_entries"`) tetap diterima saat impor.
 

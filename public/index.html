@@ -41,6 +41,12 @@
       <div class="stat"><div class="l">🛠 Pekerjaan berjalan</div><div class="v" id="stJob">0</div></div>
       <div class="stat"><div class="l">🤝 Bon &amp; utang belum lunas</div><div class="v amber" id="stBon">Rp0</div></div>
       <div class="stat"><div class="l">📅 Saldo akhir bulan</div><div class="v green" id="stSaldoBulan">Rp0</div></div>
+      <div class="stat"><div class="l">🏦 Saldo owner &amp; partner</div><div class="v green" id="stPartner">Rp0</div></div>
+    </div>
+    <div class="card">
+      <h2>🏦 Saldo owner &amp; partner</h2>
+      <p class="hint">Saldo tiap akun owner/partner.</p>
+      <div id="partnerSummaryList"><div class="empty">Memuat…</div></div>
     </div>
     <div class="card">
       <h2>⚠ Upah belum dibayar</h2>
@@ -99,6 +105,28 @@
     <div id="jobList"></div>
   </section>
 
+  <!-- PARTNER -->
+  <section class="view" id="view-partner">
+    <div class="section-title">🏦 Saldo Owner &amp; Partner</div>
+    <div class="grid">
+      <div class="stat"><div class="l">Total saldo</div><div class="v green" id="partnerTotal">Rp0</div></div>
+      <div class="stat"><div class="l">Total masuk</div><div class="v" id="partnerIn">Rp0</div></div>
+      <div class="stat"><div class="l">Total keluar</div><div class="v" id="partnerOut">Rp0</div></div>
+    </div>
+    <div class="card">
+      <h2>Buat akun saldo</h2>
+      <p class="hint">Akun owner untuk modal sendiri, akun partner untuk modal dari rekan usaha. Saldo tiap akun bisa ditambah/dikurangi, dan pengurangan bisa ditautkan ke bon karyawan atau pekerjaan.</p>
+      <form id="partnerForm">
+        <div class="form-row">
+          <div><label>Nama akun *</label><input name="name" required placeholder="cth: Saldo Owner, Modal Partner Budi"></div>
+          <div><label>Tipe *</label><select name="type"><option value="owner">Owner</option><option value="partner">Partner</option></select></div>
+        </div>
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan akun</button></div>
+      </form>
+    </div>
+    <div id="partnerList"></div>
+  </section>
+
   <!-- BON & UTANG -->
   <section class="view" id="view-bon">
     <div class="section-title">🤝 Bon &amp; Utang</div>
@@ -112,7 +140,11 @@
       <form id="loanForm">
         <div class="form-row">
           <div><label>Karyawan *</label><select name="employee_id" id="loanEmp" required></select></div>
-          <div><label>Jenis *</label><select name="kind"><option value="bon">Bon (ambil kas di muka)</option><option value="utang">Utang</option></select></div>
+          <div><label>Jenis *</label><select name="kind" id="loanKind"><option value="bon">Bon (ambil kas di muka)</option><option value="utang">Utang</option></select></div>
+        </div>
+        <div class="form-row" id="loanPartnerRow">
+          <div><label>Dibayar dari saldo partner</label><select name="partner_id" id="loanPartner"><option value="">— Kas biasa (tidak dari saldo partner) —</option></select></div>
+          <div><label>&nbsp;</label><div class="hint" style="margin:0">Kalau dipilih, bon langsung dipotong dari saldo akun itu dan muncul sebagai pergerakan di tab Partner.</div></div>
         </div>
         <div class="form-row">
           <div><label>Jumlah (Rp) *</label><input type="number" name="amount" min="1" required placeholder="cth: 200000"></div>
@@ -160,7 +192,7 @@
     </div>
     <div class="card">
       <h2>Ekspor pembukuan</h2>
-      <p class="hint">Unduh pembukuan bulan yang dipilih — ringkasan, buku kas, upah karyawan, dan bon &amp; utang.</p>
+      <p class="hint">Unduh pembukuan bulan yang dipilih — ringkasan, buku kas, upah karyawan, bon &amp; utang, dan saldo owner &amp; partner.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" id="btnPdf2">⬇ Unduh PDF</button>
         <button class="btn" id="btnXlsx2">⬇ Unduh Excel</button>
@@ -191,6 +223,7 @@
   <button data-view="karyawan"><span class="ic">👥</span>Karyawan</button>
   <button data-view="pekerjaan"><span class="ic">🛠</span>Pekerjaan</button>
   <button data-view="bon"><span class="ic">🤝</span>Bon &amp; Utang</button>
+  <button data-view="partner"><span class="ic">🏦</span>Partner</button>
   <button data-view="keuangan"><span class="ic">💰</span>Keuangan</button>
 </nav>
 
@@ -280,6 +313,52 @@
       </div>
       <h3 style="margin-top:18px">Riwayat progres</h3>
       <div id="progressHistory"><div class="empty">Memuat…</div></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editPartnerDlg">
+  <form method="dialog" id="editPartnerForm">
+    <div class="dlg-body">
+      <h3>Edit akun saldo</h3>
+      <input type="hidden" name="id">
+      <label>Nama akun *</label><input name="name" required>
+      <label>Tipe *</label><select name="type"><option value="owner">Owner</option><option value="partner">Partner</option></select>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editPartnerCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editMvDlg">
+  <form method="dialog" id="editMvForm">
+    <div class="dlg-body">
+      <h3>Edit pergerakan saldo</h3>
+      <p class="hint" id="editMvPartner"></p>
+      <input type="hidden" name="id">
+      <div class="form-row">
+        <div><label>Jenis *</label><select name="kind"><option value="in">Tambah saldo (+)</option><option value="out">Kurangi saldo (−)</option></select></div>
+        <div><label>Jumlah (Rp) *</label><input name="amount" inputmode="decimal" required placeholder="cth: 200000 (boleh pakai koma, 10,5)"></div>
+      </div>
+      <div class="form-row">
+        <div><label>Tanggal</label><input type="date" name="date"></div>
+        <div><label>Tautkan ke</label><select name="link_type" id="editMvLink"><option value="">— Tidak ditautkan —</option><option value="bon">Bon karyawan</option><option value="job">Pekerjaan</option></select></div>
+      </div>
+      <div class="form-row" id="editMvBonRow" style="display:none">
+        <div><label>Karyawan *</label><select name="employee_id" id="editMvEmp"></select></div>
+        <div><label>Pekerjaan (opsional)</label><select name="job_id" id="editMvBonJob"></select></div>
+      </div>
+      <div class="form-row" id="editMvJobRow" style="display:none">
+        <div><label>Pekerjaan *</label><select name="job_id" id="editMvJob"></select></div>
+        <div></div>
+      </div>
+      <label>Keterangan</label><input name="note" placeholder="cth: Setoran modal awal">
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editMvCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
     </div>
   </form>
 </dialog>

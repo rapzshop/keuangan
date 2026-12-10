@@ -86,6 +86,14 @@ tr:last-child td{border-bottom:none}
 .kv:last-child{border-bottom:none}
 .kv b{text-align:right}
 .toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 18px;border-radius:999px;font-size:14px;z-index:50;box-shadow:var(--shadow)}
+.toast.success{display:flex;align-items:center;gap:9px;background:#14532d;color:#fff}
+.toast .check{flex-shrink:0}
+.toast .check circle{fill:none;stroke:#4ade80;stroke-width:2;stroke-dasharray:64;stroke-dashoffset:64;animation:check-draw .45s ease-out forwards}
+.toast .check path{fill:none;stroke:#fff;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:20;stroke-dashoffset:20;animation:check-draw .4s .15s ease-out forwards}
+@keyframes check-draw{to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion: reduce){
+  .toast .check circle,.toast .check path{animation:none;stroke-dashoffset:0}
+}
 .notice{background:var(--green-soft);border:1px solid #86efac;color:#14532d;border-radius:14px;padding:12px 16px;font-size:13px;margin-bottom:16px}
 [data-theme="dark"] .notice{background:#12291c;border-color:#1d7a3f;color:#bbf7d0}
 dialog{border:none;border-radius:18px;padding:0;max-width:520px;width:calc(100vw - 32px);background:var(--card);color:var(--text);box-shadow:0 20px 60px rgba(0,0,0,.3)}

@@ -53,6 +53,12 @@
       <p class="hint">Catatan bon/utang yang belum ditandai lunas.</p>
       <div id="unpaidLoanList"><div class="empty">Memuat…</div></div>
     </div>
+    <div class="card">
+      <h2>🏦 Saldo Owner &amp; Partner</h2>
+      <p class="hint">Total saldo semua akun owner/partner.</p>
+      <div class="kv"><span>Total saldo</span><b id="dashPartnerTotal">Rp0</b></div>
+      <div id="dashPartnerList"><div class="empty">Memuat…</div></div>
+    </div>
   </section>
 
   <!-- KARYAWAN -->
@@ -123,6 +129,10 @@
           <div><label>Pekerjaan terkait (opsional)</label><select name="job_id" id="loanJob"><option value="">— Tidak terkait pekerjaan —</option></select></div>
           <div><label>Keterangan</label><input name="note" placeholder="cth: Bon untuk kebutuhan keluarga"></div>
         </div>
+        <div class="form-row">
+          <div><label>Dibayar dari saldo partner (opsional, khusus bon)</label><select name="partner_id" id="loanPartner"><option value="">— Dari kas biasa —</option></select></div>
+          <div><label>&nbsp;</label><div class="hint" style="margin:0">Kalau dipilih, jumlah bon langsung dikurangi dari saldo akun itu dan tercatat sebagai mutasi keluar.</div></div>
+        </div>
         <div class="dlg-actions"><button class="btn" type="submit">+ Simpan catatan</button></div>
       </form>
     </div>
@@ -133,6 +143,32 @@
       <button data-f="utang">Utang saja</button>
     </div>
     <div class="card"><div id="loanList"></div></div>
+  </section>
+
+  <!-- PARTNER -->
+  <section class="view" id="view-partner">
+    <div class="section-title">🏦 Saldo Owner &amp; Partner</div>
+    <div class="grid">
+      <div class="stat"><div class="l">Total saldo</div><div class="v green" id="partnerTotal">Rp0</div></div>
+      <div class="stat"><div class="l">Total masuk</div><div class="v" id="partnerMasuk">Rp0</div></div>
+      <div class="stat"><div class="l">Total keluar</div><div class="v" id="partnerKeluar">Rp0</div></div>
+    </div>
+    <div class="card">
+      <h2>Tambah akun</h2>
+      <form id="partnerForm">
+        <div class="form-row">
+          <div><label>Nama akun *</label><input name="name" required placeholder="cth: Owner, Budi (Partner)"></div>
+          <div><label>Tipe *</label><select name="type"><option value="owner">Owner</option><option value="partner">Partner</option></select></div>
+        </div>
+        <div class="dlg-actions"><button class="btn" type="submit">+ Simpan akun</button></div>
+      </form>
+    </div>
+    <div id="partnerList"></div>
+    <div class="card">
+      <h2>Riwayat mutasi</h2>
+      <p class="hint">Semua tambah/kurang saldo, termasuk yang tertaut ke bon karyawan atau pekerjaan. Mutasi yang tertaut ke bon otomatis membuat bon — edit/hapus mutasi ikut mengubah bonnya.</p>
+      <div id="movementList"></div>
+    </div>
   </section>
 
   <!-- KEUANGAN -->
@@ -161,7 +197,7 @@
     </div>
     <div class="card">
       <h2>Ekspor pembukuan</h2>
-      <p class="hint">Unduh pembukuan bulan yang dipilih — ringkasan, buku kas, upah karyawan, dan bon &amp; utang.</p>
+      <p class="hint">Unduh pembukuan bulan yang dipilih — ringkasan, buku kas, upah karyawan, bon &amp; utang, dan saldo partner.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn" id="btnPdf2">⬇ Unduh PDF</button>
         <button class="btn" id="btnXlsx2">⬇ Unduh Excel</button>
@@ -169,7 +205,7 @@
     </div>
     <div class="card">
       <h2>Data &amp; cadangan database</h2>
-      <p class="hint">Ekspor mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, dan semua transaksi). Impor memulihkan file itu — data di browser ini diganti setelah konfirmasi yang menampilkan isi file. File cadangan yang rusak ditolak sebelum data lama dihapus. Formatnya sama dengan versi server, jadi cadangan bisa dipindah antar versi.</p>
+      <p class="hint">Ekspor mengunduh satu file JSON berisi seluruh database (karyawan, pekerjaan, penugasan, progres, bon/utang, saldo owner/partner, dan semua transaksi). Impor memulihkan file itu — data di browser ini diganti setelah konfirmasi yang menampilkan isi file. File cadangan yang rusak ditolak sebelum data lama dihapus. Formatnya sama dengan versi server, jadi cadangan bisa dipindah antar versi.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <button class="btn" id="btnDbExport">⬇ Ekspor database (JSON)</button>
         <label class="btn ghost" style="cursor:pointer" for="dbImportFile">↩ Impor database</label>
@@ -192,8 +228,72 @@
   <button data-view="karyawan"><span class="ic">👥</span>Karyawan</button>
   <button data-view="pekerjaan"><span class="ic">🛠</span>Pekerjaan</button>
   <button data-view="bon"><span class="ic">🤝</span>Bon &amp; Utang</button>
+  <button data-view="partner"><span class="ic">🏦</span>Partner</button>
   <button data-view="keuangan"><span class="ic">💰</span>Keuangan</button>
 </nav>
+
+<dialog id="movementDlg">
+  <form method="dialog" id="movementForm">
+    <div class="dlg-body">
+      <h3 id="movementTitle">Tambah saldo</h3>
+      <input type="hidden" name="partner_id">
+      <input type="hidden" name="kind">
+      <div class="form-row">
+        <div><label>Jumlah (Rp) *</label><input type="text" inputmode="decimal" name="amount" required placeholder="cth: 1000000 (boleh pakai koma)"></div>
+        <div><label>Tanggal</label><input type="date" name="date"></div>
+      </div>
+      <div id="movementLinkBox">
+        <label>Tautan (opsional)</label>
+        <select name="link_type" id="movementLinkType">
+          <option value="">— Tanpa tautan —</option>
+          <option value="bon">Bon karyawan</option>
+          <option value="job">Pekerjaan</option>
+        </select>
+        <div id="movementEmpBox" style="display:none"><label>Karyawan *</label><select name="employee_id" id="movementEmp"></select></div>
+        <div id="movementJobBox" style="display:none"><label id="movementJobLabel">Pekerjaan terkait (opsional)</label><select name="job_id" id="movementJob"></select></div>
+      </div>
+      <label>Keterangan</label><input name="note" placeholder="cth: Setoran modal, bon untuk kebutuhan keluarga">
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="movementCancel">Batal</button>
+        <button class="btn" type="submit">Simpan mutasi</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editMovementDlg">
+  <form method="dialog" id="editMovementForm">
+    <div class="dlg-body">
+      <h3>Edit mutasi</h3>
+      <input type="hidden" name="id">
+      <div class="form-row">
+        <div><label>Jumlah (Rp) *</label><input type="text" inputmode="decimal" name="amount" required></div>
+        <div><label>Tanggal</label><input type="date" name="date"></div>
+      </div>
+      <label>Keterangan</label><input name="note">
+      <p class="hint" id="editMovementLink"></p>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editMovementCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="editPartnerDlg">
+  <form method="dialog" id="editPartnerForm">
+    <div class="dlg-body">
+      <h3>Edit akun</h3>
+      <input type="hidden" name="id">
+      <label>Nama akun *</label><input name="name" required>
+      <label>Tipe *</label><select name="type"><option value="owner">Owner</option><option value="partner">Partner</option></select>
+      <div class="dlg-actions">
+        <button class="btn ghost" type="button" id="editPartnerCancel">Batal</button>
+        <button class="btn" type="submit">Simpan perubahan</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="assignDlg">
   <form method="dialog" id="assignForm">

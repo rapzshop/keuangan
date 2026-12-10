@@ -31,7 +31,8 @@ const Store = {
   data: null,
   fresh() {
     return { employees: [], jobs: [], assignments: [], loans: [], transactions: [], progress: [],
-      seq: { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1 } };
+      partners: [], partner_movements: [],
+      seq: { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1, partner: 1, movement: 1 } };
   },
   load() {
     try {
@@ -42,6 +43,11 @@ const Store = {
         // Migrasi data lama (sebelum fitur progres): tambah array progres + seq + target pekerjaan
         if (!Array.isArray(d.progress)) d.progress = [];
         if (!d.seq.progress) d.seq.progress = d.progress.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+        // Migrasi data lama (sebelum fitur saldo owner/partner): tambah array partner + mutasi
+        if (!Array.isArray(d.partners)) d.partners = [];
+        if (!Array.isArray(d.partner_movements)) d.partner_movements = [];
+        if (!d.seq.partner) d.seq.partner = d.partners.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+        if (!d.seq.movement) d.seq.movement = d.partner_movements.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
         d.jobs.forEach(j => { if (j.target_quantity === undefined) j.target_quantity = null; });
         this.data = d; return d;
       }
@@ -55,11 +61,13 @@ const Store = {
     if (!d || !Array.isArray(d.employees) || !Array.isArray(d.jobs) || !Array.isArray(d.assignments)
       || !Array.isArray(d.loans) || !Array.isArray(d.transactions)) throw new Error('File cadangan tidak valid');
     if (!Array.isArray(d.progress)) d.progress = [];
-    if (!d.seq) d.seq = { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1 };
+    if (!Array.isArray(d.partners)) d.partners = [];
+    if (!Array.isArray(d.partner_movements)) d.partner_movements = [];
+    if (!d.seq) d.seq = { employee: 1, job: 1, assignment: 1, loan: 1, transaction: 1, progress: 1, partner: 1, movement: 1 };
     d.jobs.forEach(j => { if (j.target_quantity === undefined) j.target_quantity = null; });
     this.data = d;
-    ['employee', 'job', 'assignment', 'loan', 'transaction', 'progress'].forEach(k => {
-      const col = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress' }[k];
+    ['employee', 'job', 'assignment', 'loan', 'transaction', 'progress', 'partner', 'movement'].forEach(k => {
+      const col = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress', partner: 'partners', movement: 'partner_movements' }[k];
       const max = d[col].reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
       if (!d.seq[k] || d.seq[k] <= max) d.seq[k] = max + 1;
     });
@@ -90,6 +98,9 @@ const Store = {
       this.data.progress = this.data.progress.filter(p => p.assignment_id !== a.id);
     });
     this.data.assignments = this.data.assignments.filter(a => a.employee_id !== id);
+    // Bon yang ikut terhapus: mutasi partner yang tertaut ke bon itu ikut terhapus.
+    const loanIds = new Set(this.data.loans.filter(l => l.employee_id === id).map(l => l.id));
+    this.data.partner_movements = this.data.partner_movements.filter(m => !(m.linked_loan_id && loanIds.has(m.linked_loan_id)));
     this.data.loans = this.data.loans.filter(l => l.employee_id !== id);
     this.data.employees = this.data.employees.filter(e => e.id !== id);
     this.save();
@@ -130,6 +141,8 @@ const Store = {
     });
     this.data.assignments = this.data.assignments.filter(a => a.job_id !== id);
     this.data.loans.forEach(l => { if (l.job_id === id) l.job_id = null; });
+    // Tautan pekerjaan pada mutasi partner ikut dilepas (mutasinya tetap ada).
+    this.data.partner_movements.forEach(m => { if (m.job_id === id) { m.job_id = null; if (m.link_type === 'job') m.link_type = null; } });
     this.data.jobs = this.data.jobs.filter(j => j.id !== id);
     this.save();
   },
@@ -220,14 +233,17 @@ const Store = {
   },
 
   // --- ekspor / impor / bersihkan database (JSON, format sama dengan versi server) ---
-  // Format cadangan (kanonis): { app, version: 1, exported_at,
-  //   employees, jobs, assignments, progress_entries, loans, transactions }
+  // Format cadangan (kanonis): { app: 'keuangan', version: 1, exported_at,
+  //   employees, jobs, assignments, progress_entries, loans, transactions,
+  //   partners, partner_movements }
   // Kunci lama "progress" (cadangan JSON lama) tetap diterima saat impor.
+  // Cadangan lama tanpa partners/partner_movements tetap bisa diimpor (dianggap kosong).
   exportDatabase() {
     return {
-      app: 'manajemen-karyawan-keuangan', version: 1, exported_at: new Date().toISOString(),
+      app: 'keuangan', version: 1, exported_at: new Date().toISOString(),
       employees: this.data.employees, jobs: this.data.jobs, assignments: this.data.assignments,
       progress_entries: this.data.progress, loans: this.data.loans, transactions: this.data.transactions,
+      partners: this.data.partners, partner_movements: this.data.partner_movements,
     };
   },
   validateDatabase(d) {
@@ -236,6 +252,8 @@ const Store = {
     for (const k of need) if (!Array.isArray(d[k])) throw new Error(`File cadangan tidak valid: "${k}" harus berupa daftar`);
     const progress = d.progress_entries !== undefined ? d.progress_entries : (d.progress !== undefined ? d.progress : []);
     if (!Array.isArray(progress)) throw new Error('File cadangan tidak valid: "progress_entries" harus berupa daftar');
+    const partners = Array.isArray(d.partners) ? d.partners : [];
+    const partnerMovements = Array.isArray(d.partner_movements) ? d.partner_movements : [];
     const isNum = v => typeof v === 'number' && Number.isFinite(v);
     const isId = v => isNum(v) && Number.isInteger(v) && v > 0;
     const ids = (rows, label) => {
@@ -252,8 +270,10 @@ const Store = {
     const jobIds = ids(d.jobs, 'jobs');
     const asgIds = ids(d.assignments, 'assignments');
     ids(progress, 'progress_entries');
-    ids(d.loans, 'loans');
+    const loanIds = ids(d.loans, 'loans');
     ids(d.transactions, 'transactions');
+    const partnerIds = ids(partners, 'partners');
+    const movementIds = ids(partnerMovements, 'partner_movements');
     d.employees.forEach((e, i) => { if (!e.name || !String(e.name).trim()) throw new Error(`employees[${i}] tidak punya nama`); });
     d.jobs.forEach((j, i) => {
       if (!j.name || !String(j.name).trim()) throw new Error(`jobs[${i}] tidak punya nama`);
@@ -274,6 +294,21 @@ const Store = {
       if (l.job_id != null && !jobIds.has(l.job_id)) throw new Error(`loans[${i}] merujuk pekerjaan yang tidak ada (job_id ${l.job_id})`);
       if (!['bon', 'utang'].includes(l.kind)) throw new Error(`loans[${i}] jenis tidak dikenal: ${l.kind}`);
       if (!isNum(l.amount) || l.amount <= 0) throw new Error(`loans[${i}] jumlah tidak valid`);
+      if (l.partner_id != null && !partnerIds.has(l.partner_id)) throw new Error(`loans[${i}] merujuk akun partner yang tidak ada (partner_id ${l.partner_id})`);
+      if (l.partner_movement_id != null && !movementIds.has(l.partner_movement_id)) throw new Error(`loans[${i}] merujuk mutasi partner yang tidak ada (partner_movement_id ${l.partner_movement_id})`);
+    });
+    partners.forEach((p, i) => {
+      if (!p.name || !String(p.name).trim()) throw new Error(`partners[${i}] tidak punya nama`);
+      if (p.type != null && !['owner', 'partner'].includes(p.type)) throw new Error(`partners[${i}] tipe tidak dikenal: ${p.type}`);
+    });
+    partnerMovements.forEach((m, i) => {
+      if (!partnerIds.has(m.partner_id)) throw new Error(`partner_movements[${i}] merujuk akun yang tidak ada (partner_id ${m.partner_id})`);
+      if (!['in', 'out'].includes(m.kind)) throw new Error(`partner_movements[${i}] jenis tidak dikenal: ${m.kind}`);
+      if (!isNum(m.amount) || m.amount <= 0) throw new Error(`partner_movements[${i}] jumlah tidak valid`);
+      if (m.link_type != null && !['bon', 'job'].includes(m.link_type)) throw new Error(`partner_movements[${i}] tautan tidak dikenal: ${m.link_type}`);
+      if (m.employee_id != null && !empIds.has(m.employee_id)) throw new Error(`partner_movements[${i}] merujuk karyawan yang tidak ada (employee_id ${m.employee_id})`);
+      if (m.job_id != null && !jobIds.has(m.job_id)) throw new Error(`partner_movements[${i}] merujuk pekerjaan yang tidak ada (job_id ${m.job_id})`);
+      if (m.linked_loan_id != null && !loanIds.has(m.linked_loan_id)) throw new Error(`partner_movements[${i}] merujuk bon yang tidak ada (linked_loan_id ${m.linked_loan_id})`);
     });
     d.transactions.forEach((t, i) => {
       if (!['masuk', 'keluar'].includes(t.type)) throw new Error(`transactions[${i}] tipe tidak dikenal: ${t.type}`);
@@ -286,15 +321,17 @@ const Store = {
       jobs: d.jobs.map(j => pick(j, ['id', 'name', 'client', 'description', 'date', 'status', 'target_quantity', 'created_at'])),
       assignments: d.assignments.map(a => pick(a, ['id', 'job_id', 'employee_id', 'mode', 'qty', 'rate', 'total', 'paid', 'paid_at', 'created_at'])),
       progress: progress.map(p => pick(p, ['id', 'assignment_id', 'date', 'qty', 'created_at'])),
-      loans: d.loans.map(l => pick(l, ['id', 'employee_id', 'kind', 'amount', 'date', 'job_id', 'note', 'settled', 'settled_at', 'created_at'])),
+      loans: d.loans.map(l => pick(l, ['id', 'employee_id', 'kind', 'amount', 'date', 'job_id', 'note', 'settled', 'settled_at', 'partner_id', 'partner_movement_id', 'created_at'])),
       transactions: d.transactions.map(t => pick(t, ['id', 'date', 'type', 'category', 'description', 'amount', 'source', 'ref_id', 'created_at'])),
+      partners: partners.map(p => pick(p, ['id', 'name', 'type', 'created_at'])),
+      partner_movements: partnerMovements.map(m => pick(m, ['id', 'partner_id', 'kind', 'amount', 'date', 'note', 'link_type', 'employee_id', 'job_id', 'linked_loan_id', 'created_at'])),
     };
   },
   importDatabase(d) {
     // Validasi dulu sampai tuntas — data lama baru diganti kalau file valid.
     const clean = this.validateDatabase(d);
     const seq = {};
-    const cols = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress' };
+    const cols = { employee: 'employees', job: 'jobs', assignment: 'assignments', loan: 'loans', transaction: 'transactions', progress: 'progress', partner: 'partners', movement: 'partner_movements' };
     for (const [k, col] of Object.entries(cols)) {
       seq[k] = clean[col].reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
     }
@@ -303,18 +340,181 @@ const Store = {
     return clean;
   },
   clearAll() { this.reset(); },
-  addLoan({ employee_id, kind = 'bon', amount = 0, date = todayStr(), job_id = null, note = '' }) {
+  // --- saldo owner & partner ---
+  // Akun: { id, name, type: 'owner'|'partner', created_at }
+  // Mutasi: { id, partner_id, kind: 'in'|'out', amount, date, note,
+  //   link_type: null|'bon'|'job', employee_id, job_id, linked_loan_id, created_at }
+  // Bon dan mutasi partner saling tertaut dua arah (loan.partner_movement_id <->
+  // movement.linked_loan_id) supaya jumlah/tanggal/keterangan selalu sinkron.
+  partnerName(id) { const p = this.data.partners.find(x => x.id === id); return p ? p.name : ''; },
+  partnerTypeLabel(t) { return t === 'owner' ? 'Owner' : 'Partner'; },
+  listPartners() {
+    return [...this.data.partners].sort((a, b) => a.name.localeCompare(b.name)).map(p => {
+      const ms = this.data.partner_movements.filter(m => m.partner_id === p.id);
+      const masuk = ms.filter(m => m.kind === 'in').reduce((s, m) => s + m.amount, 0);
+      const keluar = ms.filter(m => m.kind === 'out').reduce((s, m) => s + m.amount, 0);
+      return { ...p, total_masuk: masuk, total_keluar: keluar, saldo: masuk - keluar, movement_count: ms.length };
+    });
+  },
+  partnerBalance(id) {
+    return this.data.partner_movements.filter(m => m.partner_id === id)
+      .reduce((s, m) => s + (m.kind === 'in' ? m.amount : -m.amount), 0);
+  },
+  partnerTotals() {
+    const list = this.listPartners();
+    return {
+      total_saldo: list.reduce((s, p) => s + p.saldo, 0),
+      total_masuk: list.reduce((s, p) => s + p.total_masuk, 0),
+      total_keluar: list.reduce((s, p) => s + p.total_keluar, 0),
+      count: list.length, partners: list,
+    };
+  },
+  addPartner({ name, type = 'partner' }) {
+    if (!name || !String(name).trim()) throw new Error('Nama akun wajib diisi');
+    if (!['owner', 'partner'].includes(type)) throw new Error('Tipe akun harus Owner atau Partner');
+    const p = { id: this.nextId('partner'), name: String(name).trim(), type, created_at: new Date().toISOString() };
+    this.data.partners.push(p); this.save(); return p;
+  },
+  updatePartner(id, { name, type }) {
+    const p = this.data.partners.find(x => x.id === id); if (!p) throw new Error('Akun tidak ditemukan');
+    if (name != null) { if (!String(name).trim()) throw new Error('Nama akun wajib diisi'); p.name = String(name).trim(); }
+    if (type != null) { if (!['owner', 'partner'].includes(type)) throw new Error('Tipe akun harus Owner atau Partner'); p.type = type; }
+    this.save(); return p;
+  },
+  deletePartner(id) {
+    const ms = this.data.partner_movements.filter(m => m.partner_id === id);
+    // Bon yang didanai dari akun ini ikut terhapus (dananya sudah tidak tercatat).
+    ms.forEach(m => { if (m.linked_loan_id) this._deleteLoanRaw(m.linked_loan_id); });
+    this.data.partner_movements = this.data.partner_movements.filter(m => m.partner_id !== id);
+    this.data.partners = this.data.partners.filter(p => p.id !== id);
+    this.save();
+  },
+  // --- helper internal: buat/hapus tanpa memicu pembuatan tautan balik (anti ganda) ---
+  _createMovementRaw({ partner_id, kind, amount, date = todayStr(), note = '', link_type = null, employee_id = null, job_id = null, linked_loan_id = null }) {
+    const m = { id: this.nextId('movement'), partner_id, kind, amount, date, note, link_type, employee_id, job_id, linked_loan_id, created_at: new Date().toISOString() };
+    this.data.partner_movements.push(m); return m;
+  },
+  _deleteMovementRaw(id) { this.data.partner_movements = this.data.partner_movements.filter(m => m.id !== id); },
+  _createLoanRaw({ employee_id, kind = 'bon', amount = 0, date = todayStr(), job_id = null, note = '', partner_id = null, partner_movement_id = null }) {
+    const l = { id: this.nextId('loan'), employee_id, kind, amount, date, job_id: job_id || null, note, settled: 0, settled_at: null, partner_id: partner_id || null, partner_movement_id: partner_movement_id || null };
+    this.data.loans.push(l); return l;
+  },
+  _deleteLoanRaw(id) { this.data.loans = this.data.loans.filter(l => l.id !== id); },
+  addMovement({ partner_id, kind, amount, date = todayStr(), note = '', link_type = null, employee_id = null, job_id = null }) {
+    const p = this.data.partners.find(x => x.id === partner_id);
+    if (!p) throw new Error('Akun partner tidak ditemukan');
+    if (!['in', 'out'].includes(kind)) throw new Error('Jenis mutasi harus tambah atau kurang');
+    const n = parseDecimal(amount);
+    if (!Number.isFinite(n) || n <= 0) throw new Error('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)');
+    const amt = Math.round(n);
+    // Tautan bon hanya berlaku untuk pengurangan (uang keluar untuk bon karyawan).
+    let lt = link_type, emp = employee_id ? Number(employee_id) : null, job = job_id ? Number(job_id) : null;
+    if (lt === 'bon') {
+      if (kind !== 'out' || !emp) throw new Error('Tautan bon hanya untuk pengurangan dan wajib memilih karyawan');
+      if (!this.data.employees.find(e => e.id === emp)) throw new Error('Karyawan tidak ditemukan');
+      if (job && !this.data.jobs.find(j => j.id === job)) throw new Error('Pekerjaan tidak ditemukan');
+    } else if (lt === 'job') {
+      if (!job || !this.data.jobs.find(j => j.id === job)) throw new Error('Tautan pekerjaan wajib memilih pekerjaan');
+      emp = null;
+    } else { lt = null; emp = null; job = null; }
+    const m = this._createMovementRaw({ partner_id, kind, amount: amt, date, note, link_type: lt, employee_id: emp, job_id: job });
+    if (lt === 'bon') {
+      const loan = this._createLoanRaw({ employee_id: emp, kind: 'bon', amount: amt, date, job_id: job, note });
+      m.linked_loan_id = loan.id;
+      loan.partner_id = partner_id;
+      loan.partner_movement_id = m.id;
+    }
+    this.save(); return m;
+  },
+  updateMovement(id, b) {
+    const m = this.data.partner_movements.find(x => x.id === id);
+    if (!m) throw new Error('Mutasi tidak ditemukan');
+    if (b.amount != null) {
+      const n = parseDecimal(b.amount);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)');
+      m.amount = Math.round(n);
+    }
+    if (b.date) m.date = b.date;
+    if (b.note != null) m.note = b.note;
+    if (b.kind && ['in', 'out'].includes(b.kind)) m.kind = b.kind;
+    // Sinkronkan bon yang tertaut; kalau tautan sudah tidak berlaku, hapus bonnya.
+    const loan = m.linked_loan_id ? this.data.loans.find(l => l.id === m.linked_loan_id) : null;
+    if (loan) {
+      if (m.kind === 'out' && m.link_type === 'bon') {
+        loan.amount = m.amount; loan.date = m.date; loan.note = m.note;
+        loan.employee_id = m.employee_id; loan.job_id = m.job_id;
+      } else {
+        this._deleteLoanRaw(loan.id);
+        m.linked_loan_id = null;
+      }
+    }
+    this.save(); return m;
+  },
+  deleteMovement(id) {
+    const m = this.data.partner_movements.find(x => x.id === id);
+    if (!m) throw new Error('Mutasi tidak ditemukan');
+    if (m.linked_loan_id) this._deleteLoanRaw(m.linked_loan_id);
+    this._deleteMovementRaw(id);
+    this.save();
+  },
+  listMovements(partnerId = null) {
+    let rows = [...this.data.partner_movements];
+    if (partnerId) rows = rows.filter(m => m.partner_id === partnerId);
+    return rows.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).map(m => ({
+      ...m, partner_name: this.partnerName(m.partner_id), link_label: this.movementLinkLabel(m),
+    }));
+  },
+  movementLinkLabel(m) {
+    if (m.link_type === 'bon') return `Bon: ${this.empName(m.employee_id)}${m.job_id ? ' · ' + this.jobName(m.job_id) : ''}`;
+    if (m.link_type === 'job') return `Pekerjaan: ${this.jobName(m.job_id)}`;
+    return '—';
+  },
+
+  // --- bon & utang (dengan tautan saldo partner) ---
+  addLoan({ employee_id, kind = 'bon', amount = 0, date = todayStr(), job_id = null, note = '', partner_id = null }) {
     if (!employee_id) throw new Error('Karyawan wajib dipilih');
-    if (!amount || Number(amount) <= 0) throw new Error('Jumlah harus lebih dari 0');
-    const l = { id: this.nextId('loan'), employee_id, kind, amount: Math.round(Number(amount)), date, job_id: job_id || null, note, settled: 0, settled_at: null };
-    this.data.loans.push(l); this.save(); return l;
+    const n = parseDecimal(amount);
+    if (!Number.isFinite(n) || n <= 0) throw new Error('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)');
+    const amt = Math.round(n);
+    const pid = partner_id ? Number(partner_id) : null;
+    if (pid && !this.data.partners.find(p => p.id === pid)) throw new Error('Akun partner tidak ditemukan');
+    const l = this._createLoanRaw({ employee_id, kind, amount: amt, date, job_id: job_id || null, note, partner_id: kind === 'bon' ? pid : null });
+    // Bon yang dibayar dari saldo partner: kurangi saldo akun itu (mutasi keluar tertaut).
+    if (kind === 'bon' && pid) {
+      const m = this._createMovementRaw({ partner_id: pid, kind: 'out', amount: amt, date, note, link_type: 'bon', employee_id, job_id: job_id || null, linked_loan_id: l.id });
+      l.partner_movement_id = m.id;
+    }
+    this.save(); return l;
+  },
+  updateLoan(id, b) {
+    const l = this.data.loans.find(x => x.id === id); if (!l) throw new Error('Catatan tidak ditemukan');
+    if (b.amount != null) {
+      const n = parseDecimal(b.amount);
+      if (!Number.isFinite(n) || n <= 0) throw new Error('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)');
+      l.amount = Math.round(n);
+    }
+    if (b.date) l.date = b.date;
+    if (b.note != null) l.note = b.note;
+    if (b.job_id !== undefined) l.job_id = b.job_id || null;
+    // Sinkronkan mutasi partner yang tertaut (kalau masih ada).
+    if (l.partner_movement_id) {
+      const m = this.data.partner_movements.find(x => x.id === l.partner_movement_id);
+      if (m) { m.amount = l.amount; m.date = l.date; m.note = l.note; m.employee_id = l.employee_id; m.job_id = l.job_id; }
+      else l.partner_movement_id = null;
+    }
+    this.save(); return l;
   },
   setLoanSettled(id, settled) {
     const l = this.data.loans.find(x => x.id === id); if (!l) throw new Error('Catatan tidak ditemukan');
     l.settled = settled ? 1 : 0; l.settled_at = settled ? todayStr() : null;
     this.save(); return l;
   },
-  deleteLoan(id) { this.data.loans = this.data.loans.filter(l => l.id !== id); this.save(); },
+  deleteLoan(id) {
+    const l = this.data.loans.find(x => x.id === id);
+    // Bon yang didanai dari saldo partner: mutasi keluarnya ikut terhapus.
+    if (l && l.partner_movement_id) this._deleteMovementRaw(l.partner_movement_id);
+    this._deleteLoanRaw(id); this.save();
+  },
   listLoans(filter = 'semua') {
     let rows = this.data.loans;
     if (filter === 'belum') rows = rows.filter(l => !l.settled);
@@ -363,6 +563,7 @@ const Store = {
   summary(m) {
     const bk = this.bookkeeping(m);
     const saldo = this.data.transactions.reduce((s, t) => s + (t.type === 'masuk' ? t.amount : -t.amount), 0);
+    const pt = this.partnerTotals();
     return {
       month: m, saldo, masuk_bulan: bk.masuk, keluar_bulan: bk.keluar,
       saldo_awal_bulan: bk.saldo_awal, saldo_akhir_bulan: bk.saldo_akhir,
@@ -372,6 +573,8 @@ const Store = {
       pekerjaan_berjalan: this.data.jobs.filter(j => j.status === 'berjalan').length,
       total_karyawan: this.data.employees.length,
       total_pekerjaan: this.data.jobs.length,
+      partner_total_saldo: pt.total_saldo, partner_total_masuk: pt.total_masuk,
+      partner_total_keluar: pt.total_keluar, partner_count: pt.count, partners: pt.partners,
     };
   },
   exportData(m) {
@@ -381,13 +584,24 @@ const Store = {
     const loans = this.listLoans('semua').rows.slice().sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
     const totalUpah = wages.reduce((s, a) => s + a.total, 0);
     const upahLunas = wages.filter(a => a.paid).reduce((s, a) => s + a.total, 0);
-    return { ...bk, wages, loans, total_upah: totalUpah, upah_lunas: upahLunas, upah_belum: totalUpah - upahLunas };
+    const pt = this.partnerTotals();
+    return { ...bk, wages, loans, total_upah: totalUpah, upah_lunas: upahLunas, upah_belum: totalUpah - upahLunas,
+      partners: pt.partners, partner_movements: this.listMovements(),
+      partner_total_saldo: pt.total_saldo, partner_total_masuk: pt.total_masuk, partner_total_keluar: pt.total_keluar };
   },
 };
 Store.load();
 
 function toast(msg) {
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
+}
+// Toast sukses: centang hijau beranimasi (SVG stroke draw). Dipakai di semua jalur sukses;
+// toast() biasa dipakai untuk pesan galat. Animasi dimatikan lewat CSS bila prefers-reduced-motion.
+function showSuccess(msg) {
+  const el = document.createElement('div'); el.className = 'toast success';
+  el.innerHTML = '<svg class="check" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7 12.5l3.2 3.2L17 9"/></svg>';
+  const s = document.createElement('span'); s.textContent = msg; el.appendChild(s);
   document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
 }
 function confirmDlg(msg) { return confirm(msg); }
@@ -417,7 +631,7 @@ $('#prevMonth').onclick = () => { const [y, m] = month.split('-').map(Number); m
 $('#nextMonth').onclick = () => { const [y, m] = month.split('-').map(Number); month = new Date(y, m, 1).toISOString().slice(0, 7); renderMonth(); loadAll(); };
 
 // ---------- load & render ----------
-let employees = [], jobs = [], assignments = [], loans = [];
+let employees = [], jobs = [], assignments = [], loans = [], partners = [], movements = [];
 function loadAll() {
   try {
     const sum = Store.summary(month);
@@ -426,6 +640,8 @@ function loadAll() {
     assignments = Store.listAssignments();
     const loanData = Store.listLoans(loanFilter);
     loans = loanData.rows;
+    partners = Store.listPartners();
+    movements = Store.listMovements();
     const tx = Store.bookkeeping(month);
     $('#heroSaldo').textContent = rupiah(sum.saldo);
     $('#heroSaldo').classList.toggle('neg', sum.saldo < 0);
@@ -446,7 +662,7 @@ function loadAll() {
       <div class="kv"><span>${esc(l.employee_name)} — ${l.kind === 'bon' ? 'Bon' : 'Utang'}${l.job_name ? ' · ' + esc(l.job_name) : ''}<br><small style="color:var(--muted)">${esc(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</small></span>
       <span><b>${rupiah(l.amount)}</b> <button class="btn small" onclick="settleLoan(${l.id},1)">Tandai lunas</button></span></div>`).join('')
       : '<div class="empty">Tidak ada bon atau utang yang belum lunas.</div>';
-    renderEmployees(); renderJobs(); renderLoans(loanData); renderKeuangan(tx);
+    renderEmployees(); renderJobs(); renderLoans(loanData); renderKeuangan(tx); renderPartners();
     fillSelects();
   } catch (e) { toast(e.message); }
 }
@@ -457,6 +673,7 @@ function fillSelects() {
   $('#loanEmp').innerHTML = empOpts || '<option value="">— Belum ada karyawan —</option>';
   $('#assignEmp').innerHTML = empOpts || '<option value="">— Belum ada karyawan —</option>';
   $('#loanJob').innerHTML = '<option value="">— Tidak terkait pekerjaan —</option>' + jobs.map(j => `<option value="${j.id}">${esc(j.name)}</option>`).join('');
+  $('#loanPartner').innerHTML = '<option value="">— Dari kas biasa —</option>' + Store.listPartners().map(p => `<option value="${p.id}">${esc(p.name)} (${p.type === 'owner' ? 'Owner' : 'Partner'} — ${rupiah(p.saldo)})</option>`).join('');
 }
 
 // ---------- karyawan ----------
@@ -485,7 +702,7 @@ function renderEmployees() {
 $('#empForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { Store.addEmployee({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }); ev.target.reset(); toast('Karyawan disimpan'); loadAll(); }
+  try { Store.addEmployee({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }); ev.target.reset(); showSuccess('Karyawan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.editEmployee = id => {
@@ -498,13 +715,13 @@ $('#editEmpCancel').onclick = () => $('#editEmpDlg').close();
 $('#editEmpForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { Store.updateEmployee(Number(f.get('id')), { name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }); $('#editEmpDlg').close(); toast('Karyawan diperbarui'); loadAll(); }
+  try { Store.updateEmployee(Number(f.get('id')), { name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }); $('#editEmpDlg').close(); showSuccess('Karyawan diperbarui'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.deleteEmployee = id => {
   const e = employees.find(x => x.id === id);
   if (!confirmDlg(`Hapus karyawan ${e ? e.name : ''}? Penugasan, bon/utang, dan upahnya ikut terhapus.`)) return;
-  try { Store.deleteEmployee(id); toast('Karyawan dihapus'); loadAll(); } catch (e2) { toast(e2.message); }
+  try { Store.deleteEmployee(id); showSuccess('Karyawan dihapus'); loadAll(); } catch (e2) { toast(e2.message); }
 };
 
 // ---------- pekerjaan ----------
@@ -556,7 +773,7 @@ function renderJobs() {
 $('#jobForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { Store.addJob({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
+  try { Store.addJob({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }); ev.target.reset(); showSuccess('Pekerjaan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.openEditJob = id => {
@@ -573,7 +790,7 @@ $('#editJobForm').onsubmit = ev => {
   const f = new FormData(ev.target);
   try {
     Store.updateJob(Number(f.get('id')), { name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date'), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null });
-    $('#editJobDlg').close(); toast('Pekerjaan diperbarui'); loadAll();
+    $('#editJobDlg').close(); showSuccess('Pekerjaan diperbarui'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.toggleJobStatus = id => {
@@ -583,15 +800,15 @@ window.toggleJobStatus = id => {
 window.deleteJob = id => {
   const j = jobs.find(x => x.id === id);
   if (!confirmDlg(`Hapus pekerjaan "${j ? j.name : ''}"? Penugasan dan upahnya ikut terhapus.`)) return;
-  try { Store.deleteJob(id); toast('Pekerjaan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { Store.deleteJob(id); showSuccess('Pekerjaan dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 window.markPaid = (id, paid) => {
-  try { Store.updateAssignment(id, { paid: !!paid }); toast(paid ? 'Upah ditandai lunas — tercatat sebagai pengeluaran' : 'Status lunas dibatalkan'); loadAll(); }
+  try { Store.updateAssignment(id, { paid: !!paid }); showSuccess(paid ? 'Upah ditandai lunas — tercatat sebagai pengeluaran' : 'Status lunas dibatalkan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.deleteAssign = id => {
   if (!confirmDlg('Hapus penugasan ini?')) return;
-  try { Store.deleteAssignment(id); toast('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { Store.deleteAssignment(id); showSuccess('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- progres harian ----------
@@ -625,12 +842,12 @@ $('#progressForm').onsubmit = ev => {
   if (!Number.isFinite(qty) || qty <= 0) { toast('Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return; }
   try {
     Store.addProgress(assignmentId, { date: f.get('date') || todayStr(), qty });
-    f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
+    f.qty.value = ''; showSuccess('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.deleteProgress = (id, assignmentId) => {
   if (!confirmDlg('Hapus catatan progres ini?')) return;
-  try { Store.deleteProgress(id); toast('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
+  try { Store.deleteProgress(id); showSuccess('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
   catch (e) { toast(e.message); }
 };
 
@@ -659,7 +876,7 @@ $('#assignForm').onsubmit = ev => {
   const f = new FormData(ev.target);
   try {
     Store.addAssignment({ job_id: Number(f.get('job_id')), employee_id: Number(f.get('employee_id')), mode: f.get('mode'), qty: Number(f.get('qty')), rate: Number(f.get('rate')) });
-    $('#assignDlg').close(); toast('Penugasan disimpan'); loadAll();
+    $('#assignDlg').close(); showSuccess('Penugasan disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 
@@ -684,16 +901,134 @@ $('#loanForm').onsubmit = ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
-    Store.addLoan({ employee_id: Number(f.get('employee_id')), kind: f.get('kind'), amount: Number(f.get('amount')), date: f.get('date') || todayStr(), job_id: f.get('job_id') ? Number(f.get('job_id')) : null, note: f.get('note') });
-    ev.target.reset(); toast('Catatan disimpan'); loadAll();
+    Store.addLoan({ employee_id: Number(f.get('employee_id')), kind: f.get('kind'), amount: f.get('amount'), date: f.get('date') || todayStr(), job_id: f.get('job_id') ? Number(f.get('job_id')) : null, note: f.get('note'), partner_id: f.get('partner_id') ? Number(f.get('partner_id')) : null });
+    ev.target.reset(); showSuccess(f.get('kind') === 'bon' && f.get('partner_id') ? 'Catatan disimpan — saldo partner berkurang' : 'Catatan disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.settleLoan = (id, settled) => {
-  try { Store.setLoanSettled(id, !!settled); toast(settled ? 'Ditandai lunas' : 'Status lunas dibatalkan'); loadAll(); } catch (e) { toast(e.message); }
+  try { Store.setLoanSettled(id, !!settled); showSuccess(settled ? 'Ditandai lunas' : 'Status lunas dibatalkan'); loadAll(); } catch (e) { toast(e.message); }
 };
 window.deleteLoan = id => {
   if (!confirmDlg('Hapus catatan ini?')) return;
-  try { Store.deleteLoan(id); toast('Catatan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { Store.deleteLoan(id); showSuccess('Catatan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+
+// ---------- partner (saldo owner & partner) ----------
+function renderPartners() {
+  const t = Store.partnerTotals();
+  $('#partnerTotal').textContent = rupiah(t.total_saldo);
+  $('#partnerMasuk').textContent = rupiah(t.total_masuk);
+  $('#partnerKeluar').textContent = rupiah(t.total_keluar);
+  $('#dashPartnerTotal').textContent = rupiah(t.total_saldo);
+  $('#dashPartnerList').innerHTML = t.partners.length ? t.partners.map(p => `
+    <div class="kv"><span>${esc(p.name)} <span class="chip ${p.type === 'owner' ? 'green' : 'amber'}">${p.type === 'owner' ? 'Owner' : 'Partner'}</span></span><b>${rupiah(p.saldo)}</b></div>`).join('')
+    : '<div class="empty">Belum ada akun owner/partner.</div>';
+  $('#partnerList').innerHTML = partners.length ? partners.map(p => `
+    <div class="card"><div class="job-head">
+      <div><b style="font-size:16px">${esc(p.name)}</b> <span class="chip ${p.type === 'owner' ? 'green' : 'amber'}">${p.type === 'owner' ? 'Owner' : 'Partner'}</span>
+        <div class="sub2" style="color:var(--muted);font-size:13px">Saldo: <b style="color:var(--text)">${rupiah(p.saldo)}</b></div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn small" onclick="openMovement(${p.id},'in')">+ Tambah</button>
+        <button class="btn ghost small" onclick="openMovement(${p.id},'out')">− Kurang</button>
+        <button class="btn ghost small" onclick="editPartner(${p.id})">Edit</button>
+        <button class="btn danger small" onclick="deletePartner(${p.id})">Hapus</button>
+      </div>
+    </div>
+    <div class="emp-stats" style="margin-top:10px">
+      <span>Total masuk<b style="color:var(--green2)">${rupiah(p.total_masuk)}</b></span>
+      <span>Total keluar<b style="color:var(--red)">${rupiah(p.total_keluar)}</b></span>
+      <span>Mutasi<b>${p.movement_count}</b></span>
+    </div></div>`).join('')
+    : '<div class="card"><div class="empty">Belum ada akun. Tambahkan akun owner/partner pertama di atas.</div></div>';
+  $('#movementList').innerHTML = movements.length ? movements.map(m => `
+    <div class="kv"><span><b>${esc(m.partner_name)}</b> — ${m.kind === 'in' ? 'Masuk' : 'Keluar'} · ${esc(m.link_label)}<br>
+    <small style="color:var(--muted)">${esc(m.date)}${m.note ? ' · ' + esc(m.note) : ''}</small></span>
+    <span><b style="color:${m.kind === 'in' ? 'var(--green2)' : 'var(--red)'}">${m.kind === 'in' ? '+' : '−'}${rupiah(m.amount)}</b>
+    <button class="btn ghost small" onclick="editMovement(${m.id})">Edit</button>
+    <button class="btn danger small" onclick="deleteMovement(${m.id})">✕</button></span></div>`).join('')
+    : '<div class="empty">Belum ada mutasi saldo.</div>';
+}
+$('#partnerForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { Store.addPartner({ name: f.get('name'), type: f.get('type') }); ev.target.reset(); showSuccess('Akun disimpan'); loadAll(); }
+  catch (e) { toast(e.message); }
+};
+window.editPartner = id => {
+  const p = partners.find(x => x.id === id); if (!p) return;
+  const f = $('#editPartnerForm');
+  f.id.value = p.id; f.name.value = p.name; f.type.value = p.type;
+  $('#editPartnerDlg').showModal();
+};
+$('#editPartnerCancel').onclick = () => $('#editPartnerDlg').close();
+$('#editPartnerForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { Store.updatePartner(Number(f.get('id')), { name: f.get('name'), type: f.get('type') }); $('#editPartnerDlg').close(); showSuccess('Akun diperbarui'); loadAll(); }
+  catch (e) { toast(e.message); }
+};
+window.deletePartner = id => {
+  const p = partners.find(x => x.id === id);
+  if (!confirmDlg(`Hapus akun ${p ? p.name : ''}? Semua mutasi saldonya ikut terhapus, termasuk bon karyawan yang didanai dari akun ini.`)) return;
+  try { Store.deletePartner(id); showSuccess('Akun dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+function updateMovementLinkBoxes() {
+  const lt = $('#movementLinkType').value;
+  $('#movementEmpBox').style.display = lt === 'bon' ? '' : 'none';
+  $('#movementJobBox').style.display = (lt === 'bon' || lt === 'job') ? '' : 'none';
+  $('#movementJobLabel').textContent = lt === 'job' ? 'Pekerjaan *' : 'Pekerjaan terkait (opsional)';
+}
+window.openMovement = (partnerId, kind) => {
+  const p = partners.find(x => x.id === partnerId); if (!p) return;
+  const f = $('#movementForm');
+  f.partner_id.value = partnerId; f.kind.value = kind;
+  f.date.value = todayStr(); f.amount.value = ''; f.note.value = '';
+  f.link_type.value = '';
+  $('#movementTitle').textContent = (kind === 'in' ? 'Tambah saldo — ' : 'Kurang saldo — ') + p.name;
+  $('#movementLinkBox').style.display = kind === 'out' ? '' : 'none';
+  $('#movementEmp').innerHTML = employees.filter(e => e.active).map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('') || '<option value="">— Belum ada karyawan —</option>';
+  $('#movementJob').innerHTML = '<option value="">— Tidak terkait pekerjaan —</option>' + jobs.map(j => `<option value="${j.id}">${esc(j.name)}</option>`).join('');
+  updateMovementLinkBoxes();
+  $('#movementDlg').showModal();
+};
+$('#movementLinkType').onchange = updateMovementLinkBoxes;
+$('#movementCancel').onclick = () => $('#movementDlg').close();
+$('#movementForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const kind = f.get('kind');
+  const lt = kind === 'out' ? (f.get('link_type') || '') : '';
+  try {
+    Store.addMovement({
+      partner_id: Number(f.get('partner_id')), kind,
+      amount: f.get('amount'), date: f.get('date') || todayStr(), note: f.get('note'),
+      link_type: lt || null,
+      employee_id: lt === 'bon' ? Number(f.get('employee_id')) : null,
+      job_id: lt ? (f.get('job_id') ? Number(f.get('job_id')) : null) : null,
+    });
+    $('#movementDlg').close();
+    showSuccess(lt === 'bon' ? 'Mutasi disimpan — bon karyawan otomatis tercatat' : 'Mutasi disimpan');
+    loadAll();
+  } catch (e) { toast(e.message); }
+};
+window.editMovement = id => {
+  const m = movements.find(x => x.id === id); if (!m) return;
+  const f = $('#editMovementForm');
+  f.id.value = m.id; f.amount.value = m.amount; f.date.value = m.date; f.note.value = m.note || '';
+  $('#editMovementLink').textContent = m.link_label !== '—' ? 'Tautan: ' + m.link_label + ' (bon yang tertaut ikut berubah)' : 'Tanpa tautan.';
+  $('#editMovementDlg').showModal();
+};
+$('#editMovementCancel').onclick = () => $('#editMovementDlg').close();
+$('#editMovementForm').onsubmit = ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { Store.updateMovement(Number(f.get('id')), { amount: f.get('amount'), date: f.get('date'), note: f.get('note') }); $('#editMovementDlg').close(); showSuccess('Mutasi diperbarui'); loadAll(); }
+  catch (e) { toast(e.message); }
+};
+window.deleteMovement = id => {
+  const m = movements.find(x => x.id === id);
+  if (!confirmDlg(`Hapus mutasi ini?${m && m.linked_loan_id ? ' Bon karyawan yang tertaut ikut terhapus.' : ''}`)) return;
+  try { Store.deleteMovement(id); showSuccess('Mutasi dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- keuangan ----------
@@ -715,24 +1050,24 @@ $('#txForm').onsubmit = ev => {
   const f = new FormData(ev.target);
   try {
     Store.addTransaction({ date: f.get('date') || todayStr(), type: f.get('type'), category: f.get('category'), description: f.get('description'), amount: Number(f.get('amount')) });
-    ev.target.reset(); toast('Transaksi disimpan'); loadAll();
+    ev.target.reset(); showSuccess('Transaksi disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.deleteTx = id => {
   if (!confirmDlg('Hapus transaksi ini?')) return;
-  try { Store.deleteTransaction(id); toast('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { Store.deleteTransaction(id); showSuccess('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- data & cadangan database ----------
 function dbSummary(d) {
   const n = k => (Array.isArray(d[k]) ? d[k].length : 0);
   const prog = n('progress_entries') || n('progress');
-  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${prog}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}`;
+  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${prog}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}\nAkun owner/partner: ${n('partners')}\nMutasi saldo: ${n('partner_movements')}`;
 }
 $('#btnDbExport').onclick = () => {
   const stamp = new Date().toISOString().slice(0, 10);
   downloadBlob(new Blob([JSON.stringify(Store.exportDatabase(), null, 2)], { type: 'application/json' }), `keuangan-database-${stamp}.json`);
-  toast('Cadangan database diunduh — simpan file JSON ini baik-baik');
+  showSuccess('Cadangan database diunduh — simpan file JSON ini baik-baik');
 };
 $('#dbImportFile').onchange = ev => {
   const file = ev.target.files[0]; if (!file) return;
@@ -742,7 +1077,7 @@ $('#dbImportFile').onchange = ev => {
       const d = JSON.parse(rd.result);
       if (!confirmDlg(`Impor database dari file ini? SEMUA data yang ada di browser ini akan diganti dengan isi file:\n\n${dbSummary(d)}\n\nLanjutkan?`)) return;
       Store.importDatabase(d);
-      toast('Database dipulihkan'); loadAll();
+      showSuccess('Database dipulihkan'); loadAll();
     } catch (e) { toast('Gagal memulihkan: ' + e.message); }
     ev.target.value = '';
   };
@@ -750,9 +1085,9 @@ $('#dbImportFile').onchange = ev => {
 };
 $('#btnDbClear').onclick = () => {
   // Konfirmasi dua langkah: dua kali confirm() berurutan.
-  if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, bon/utang, dan buku kas) di browser ini? Sebaiknya ekspor cadangan database dulu.')) return;
+  if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, bon/utang, saldo owner/partner, dan buku kas) di browser ini? Sebaiknya ekspor cadangan database dulu.')) return;
   if (!confirmDlg('Yakin? Semua data akan hilang dan TIDAK bisa dikembalikan tanpa file cadangan.')) return;
-  Store.clearAll(); toast('Semua data dihapus'); loadAll();
+  Store.clearAll(); showSuccess('Semua data dihapus'); loadAll();
 };
 
 // ---------- export: Excel (client-side, ExcelJS via CDN) ----------
@@ -883,9 +1218,39 @@ async function exportExcel() {
     wl.views = [{ state: 'frozen', ySplit: 3 }];
     wl.autoFilter = { from: 'A3', to: 'G3' };
 
+    // --- Saldo Partner ---
+    const wp = wb.addWorksheet('Saldo Partner');
+    wp.columns = [{ width: 22 }, { width: 12 }, { width: 18 }, { width: 18 }, { width: 18 }];
+    xTitleBlock(wp, 'Saldo Partner', `Periode: ${monthLabel(month)}  •  Dicetak: ${printDate}`, 'E');
+    wp.getRow(3).values = ['Akun', 'Tipe', 'Total Masuk (Rp)', 'Total Keluar (Rp)', 'Saldo (Rp)'];
+    xStyleHeader(wp.getRow(3));
+    const pFirst = 4;
+    bk.partners.forEach((p, i) => {
+      const row = wp.addRow([p.name, p.type === 'owner' ? 'Owner' : 'Partner', p.total_masuk, p.total_keluar, { formula: `C${pFirst + i}-D${pFirst + i}` }]);
+      xStyleDataRow(row, i, [3, 4, 5]);
+    });
+    const pLast = Math.max(pFirst, pFirst + bk.partners.length - 1);
+    const ptRow = wp.addRow(['TOTAL', '', { formula: `SUM(C${pFirst}:C${pLast})` }, { formula: `SUM(D${pFirst}:D${pLast})` }, { formula: `SUM(E${pFirst}:E${pLast})` }]);
+    ptRow.eachCell(c => { c.font = { bold: true, size: 11 }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + LIGHT } }; });
+    ptRow.getCell(3).numFmt = '#,##0'; ptRow.getCell(4).numFmt = '#,##0'; ptRow.getCell(5).numFmt = '#,##0';
+    // Mutasi
+    let mr = pLast + 3;
+    wp.mergeCells(`A${mr}:E${mr}`);
+    const mh = wp.getCell(`A${mr}`); mh.value = 'Mutasi Saldo Partner'; mh.font = { bold: true, size: 13, color: { argb: 'FF' + GREEN } };
+    mr += 1;
+    wp.getRow(mr).values = ['Tanggal', 'Akun', 'Jenis', 'Jumlah (Rp)', 'Tautan / Keterangan'];
+    xStyleHeader(wp.getRow(mr));
+    bk.partner_movements.forEach((m, i) => {
+      const row = wp.addRow([dateCell(m.date), m.partner_name, m.kind === 'in' ? 'Masuk' : 'Keluar', m.amount, `${m.link_label}${m.note ? ' · ' + m.note : ''}`]);
+      xStyleDataRow(row, i, [4]);
+      row.getCell(1).numFmt = 'dd mmm yyyy';
+    });
+    wp.views = [{ state: 'frozen', ySplit: 3 }];
+    wp.autoFilter = { from: 'A3', to: 'E3' };
+
     const buf = await wb.xlsx.writeBuffer();
     downloadBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `pembukuan-${month}.xlsx`);
-    toast('Excel diunduh');
+    showSuccess('Excel diunduh');
   } catch (e) { toast('Gagal membuat Excel: ' + e.message); }
 }
 
@@ -957,9 +1322,23 @@ function exportPdf() {
       [80, 130, 70, 100, W - 380],
       bk.loans.map(l => [l.date, l.employee_name, l.kind === 'bon' ? 'Bon' : 'Utang', rupiah(l.amount), l.settled ? 'Lunas' : 'Belum lunas']));
     doc.setTextColor(17, 24, 39); doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
-    doc.text(`Total belum lunas: ${rupiah(bk.loans.filter(l => !l.settled).reduce((s, l) => s + l.amount, 0))}`, 40, y);
+    doc.text(`Total belum lunas: ${rupiah(bk.loans.filter(l => !l.settled).reduce((s, l) => s + l.amount, 0))}`, 40, y); y += 16;
+    line();
+    section('Saldo Partner');
+    kv('Total saldo partner', rupiah(bk.partner_total_saldo));
+    kv('Total masuk (semua akun)', rupiah(bk.partner_total_masuk));
+    kv('Total keluar (semua akun)', rupiah(bk.partner_total_keluar));
+    table(['Akun', 'Tipe', 'Masuk', 'Keluar', 'Saldo'],
+      [110, 70, 90, 90, W - 360],
+      bk.partners.map(p => [p.name, p.type === 'owner' ? 'Owner' : 'Partner', rupiah(p.total_masuk), rupiah(p.total_keluar), rupiah(p.saldo)]));
+    section('Mutasi Saldo Partner');
+    table(['Tanggal', 'Akun', 'Jenis', 'Jumlah', 'Tautan'],
+      [80, 110, 60, 90, W - 340],
+      bk.partner_movements.map(m => [m.date, m.partner_name, m.kind === 'in' ? 'Masuk' : 'Keluar', rupiah(m.amount), m.link_label]));
+    doc.setTextColor(17, 24, 39); doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
+    doc.text(`Total saldo partner: ${rupiah(bk.partner_total_saldo)}`, 40, y);
     doc.save(`pembukuan-${month}.pdf`);
-    toast('PDF diunduh');
+    showSuccess('PDF diunduh');
   } catch (e) { toast('Gagal membuat PDF: ' + e.message); }
 }
 $('#btnXlsx').onclick = exportExcel; $('#btnXlsx2').onclick = exportExcel;

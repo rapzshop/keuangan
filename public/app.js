@@ -12,7 +12,7 @@ const parseDecimal = v => {
 const todayStr = () => new Date().toISOString().slice(0, 10);
 let month = todayStr().slice(0, 7);
 let loanFilter = 'semua';
-let employees = [], jobs = [], assignments = [], loans = [];
+let employees = [], jobs = [], assignments = [], loans = [], partners = [], movements = [];
 
 const AVATAR_COLORS = ['#166534', '#0e7490', '#b45309', '#be185d', '#6d28d9', '#b91c1c', '#0369a1'];
 const colorFor = name => AVATAR_COLORS[[...name].reduce((s, c) => s + c.charCodeAt(0), 0) % AVATAR_COLORS.length];
@@ -31,6 +31,14 @@ async function api(path, opts) {
 }
 function toast(msg) {
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = msg;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
+}
+// Satu-satunya penanda sukses di seluruh aplikasi: toast + centang hijau beranimasi
+// (garis SVG yang tergambar). Dipakai di semua jalur sukses; toast() polos hanya untuk error.
+function showSuccess(msg) {
+  const el = document.createElement('div'); el.className = 'toast toast-success';
+  el.innerHTML = '<svg class="check" viewBox="0 0 24 24" aria-hidden="true"><circle class="check-circle" cx="12" cy="12" r="10"/><path class="check-mark" d="M7 12.5l3.2 3.2L17 9"/></svg><span></span>';
+  el.querySelector('span').textContent = msg;
   document.body.appendChild(el); setTimeout(() => el.remove(), 2600);
 }
 function confirmDlg(msg) { return confirm(msg); }
@@ -60,15 +68,17 @@ $('#btnPdf').onclick = exportPdf; $('#btnPdf2').onclick = exportPdf;
 // ---------- load ----------
 async function loadAll() {
   try {
-    const [sum, emps, jbs, asg, loanData, tx] = await Promise.all([
+    const [sum, emps, jbs, asg, loanData, tx, parts, mvs] = await Promise.all([
       api('/api/summary?month=' + month),
       api('/api/employees'),
       api('/api/jobs'),
       api('/api/assignments'),
       api('/api/loans?filter=' + loanFilter),
       api('/api/transactions?month=' + month),
+      api('/api/partners'),
+      api('/api/partner-movements'),
     ]);
-    employees = emps; jobs = jbs; assignments = asg; loans = loanData.rows;
+    employees = emps; jobs = jbs; assignments = asg; loans = loanData.rows; partners = parts; movements = mvs;
     // dashboard
     $('#heroSaldo').textContent = rupiah(sum.saldo);
     $('#heroSaldo').classList.toggle('neg', sum.saldo < 0);
@@ -79,6 +89,11 @@ async function loadAll() {
     $('#stJob').textContent = sum.pekerjaan_berjalan;
     $('#stBon').textContent = rupiah(sum.bon_belum_lunas);
     $('#stSaldoBulan').textContent = rupiah(sum.saldo_akhir_bulan);
+    $('#stPartner').textContent = rupiah(sum.partners.total_balance);
+    $('#partnerSummaryList').innerHTML = sum.partners.accounts.length ? sum.partners.accounts.map(p => `
+      <div class="kv"><span>${p.name} <span class="chip ${p.type === 'owner' ? 'green' : 'amber'}">${p.type === 'owner' ? 'Owner' : 'Partner'}</span><br><small style="color:var(--muted)">Masuk ${rupiah(p.total_in)} • Keluar ${rupiah(p.total_out)}</small></span>
+      <b>${rupiah(p.balance)}</b></div>`).join('')
+      : '<div class="empty">Belum ada akun owner/partner.</div>';
     // unpaid wages
     const unpaid = assignments.filter(a => !a.paid);
     $('#unpaidList').innerHTML = unpaid.length ? unpaid.map(a => `
@@ -90,7 +105,7 @@ async function loadAll() {
       <div class="kv"><span>${l.employee_name} — ${l.kind === 'bon' ? 'Bon' : 'Utang'}${l.job_name ? ' · ' + l.job_name : ''}<br><small style="color:var(--muted)">${l.date}${l.note ? ' · ' + l.note : ''}</small></span>
       <span><b>${rupiah(l.amount)}</b> <button class="btn small" onclick="settleLoan(${l.id},1)">Tandai lunas</button></span></div>`).join('')
       : '<div class="empty">Tidak ada bon atau utang yang belum lunas.</div>';
-    renderEmployees(); renderJobs(); renderLoans(loanData); renderKeuangan(tx);
+    renderEmployees(); renderJobs(); renderLoans(loanData); renderKeuangan(tx); renderPartners();
     fillSelects();
   } catch (e) { toast(e.message); }
 }
@@ -101,7 +116,10 @@ function fillSelects() {
   $('#loanEmp').innerHTML = empOpts || '<option value="">— Belum ada karyawan —</option>';
   $('#assignEmp').innerHTML = empOpts || '<option value="">— Belum ada karyawan —</option>';
   $('#loanJob').innerHTML = '<option value="">— Tidak terkait pekerjaan —</option>' + jobs.map(j => `<option value="${j.id}">${j.name}</option>`).join('');
+  $('#loanPartner').innerHTML = '<option value="">— Kas biasa (tidak dari saldo partner) —</option>' + partners.map(p => `<option value="${p.id}">${p.name} (${p.type === 'owner' ? 'Owner' : 'Partner'} · ${rupiah(p.balance)})</option>`).join('');
 }
+// Opsi "dibayar dari saldo partner" di form bon hanya relevan untuk bon.
+$('#loanKind').onchange = () => { $('#loanPartnerRow').style.display = $('#loanKind').value === 'bon' ? '' : 'none'; };
 
 // ---------- karyawan ----------
 function renderEmployees() {
@@ -129,7 +147,7 @@ function renderEmployees() {
 $('#empForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { await api('/api/employees', { method: 'POST', body: JSON.stringify({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }) }); ev.target.reset(); toast('Karyawan disimpan'); loadAll(); }
+  try { await api('/api/employees', { method: 'POST', body: JSON.stringify({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }) }); ev.target.reset(); showSuccess('Karyawan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.editEmployee = id => {
@@ -142,13 +160,13 @@ $('#editEmpCancel').onclick = () => $('#editEmpDlg').close();
 $('#editEmpForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { await api('/api/employees/' + f.get('id'), { method: 'PUT', body: JSON.stringify({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }) }); $('#editEmpDlg').close(); toast('Karyawan diperbarui'); loadAll(); }
+  try { await api('/api/employees/' + f.get('id'), { method: 'PUT', body: JSON.stringify({ name: f.get('name'), jabatan: f.get('jabatan'), phone: f.get('phone'), active: Number(f.get('active')) }) }); $('#editEmpDlg').close(); showSuccess('Karyawan diperbarui'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.deleteEmployee = async id => {
   const e = employees.find(x => x.id === id);
   if (!confirmDlg(`Hapus karyawan ${e ? e.name : ''}? Penugasan, bon/utang, dan upahnya ikut terhapus.`)) return;
-  try { await api('/api/employees/' + id, { method: 'DELETE' }); toast('Karyawan dihapus'); loadAll(); } catch (e2) { toast(e2.message); }
+  try { await api('/api/employees/' + id, { method: 'DELETE' }); showSuccess('Karyawan dihapus'); loadAll(); } catch (e2) { toast(e2.message); }
 };
 
 // ---------- pekerjaan ----------
@@ -200,7 +218,7 @@ function renderJobs() {
 $('#jobForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
-  try { await api('/api/jobs', { method: 'POST', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }) }); ev.target.reset(); toast('Pekerjaan disimpan'); loadAll(); }
+  try { await api('/api/jobs', { method: 'POST', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date') || todayStr(), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }) }); ev.target.reset(); showSuccess('Pekerjaan disimpan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.openEditJob = id => {
@@ -217,25 +235,25 @@ $('#editJobForm').onsubmit = async ev => {
   const f = new FormData(ev.target);
   try {
     await api('/api/jobs/' + f.get('id'), { method: 'PUT', body: JSON.stringify({ name: f.get('name'), client: f.get('client'), description: f.get('description'), date: f.get('date'), status: f.get('status'), target_quantity: f.get('target_quantity') ? Number(f.get('target_quantity')) : null }) });
-    $('#editJobDlg').close(); toast('Pekerjaan diperbarui'); loadAll();
+    $('#editJobDlg').close(); showSuccess('Pekerjaan diperbarui'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.toggleJobStatus = async id => {
   const j = jobs.find(x => x.id === id);
-  try { await api('/api/jobs/' + id, { method: 'PUT', body: JSON.stringify({ status: j.status === 'selesai' ? 'berjalan' : 'selesai' }) }); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/jobs/' + id, { method: 'PUT', body: JSON.stringify({ status: j.status === 'selesai' ? 'berjalan' : 'selesai' }) }); showSuccess(j.status === 'selesai' ? 'Pekerjaan dibuka lagi' : 'Pekerjaan ditandai selesai'); loadAll(); } catch (e) { toast(e.message); }
 };
 window.deleteJob = async id => {
   const j = jobs.find(x => x.id === id);
   if (!confirmDlg(`Hapus pekerjaan "${j ? j.name : ''}"? Penugasan dan upahnya ikut terhapus.`)) return;
-  try { await api('/api/jobs/' + id, { method: 'DELETE' }); toast('Pekerjaan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/jobs/' + id, { method: 'DELETE' }); showSuccess('Pekerjaan dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 window.markPaid = async (id, paid) => {
-  try { await api('/api/assignments/' + id, { method: 'PUT', body: JSON.stringify({ paid: !!paid }) }); toast(paid ? 'Upah ditandai lunas — tercatat sebagai pengeluaran' : 'Status lunas dibatalkan'); loadAll(); }
+  try { await api('/api/assignments/' + id, { method: 'PUT', body: JSON.stringify({ paid: !!paid }) }); showSuccess(paid ? 'Upah ditandai lunas — tercatat sebagai pengeluaran' : 'Status lunas dibatalkan'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 window.deleteAssign = async id => {
   if (!confirmDlg('Hapus penugasan ini?')) return;
-  try { await api('/api/assignments/' + id, { method: 'DELETE' }); toast('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/assignments/' + id, { method: 'DELETE' }); showSuccess('Penugasan dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- progres harian ----------
@@ -269,12 +287,12 @@ $('#progressForm').onsubmit = async ev => {
   if (!Number.isFinite(qty) || qty <= 0) { toast('Jumlah selesai harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return; }
   try {
     await api('/api/assignments/' + assignmentId + '/progress', { method: 'POST', body: JSON.stringify({ date: f.get('date') || todayStr(), qty }) });
-    f.qty.value = ''; toast('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
+    f.qty.value = ''; showSuccess('Progres dicatat'); refreshProgressDialog(assignmentId); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.deleteProgress = async (id, assignmentId) => {
   if (!confirmDlg('Hapus catatan progres ini?')) return;
-  try { await api('/api/progress/' + id, { method: 'DELETE' }); toast('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
+  try { await api('/api/progress/' + id, { method: 'DELETE' }); showSuccess('Catatan progres dihapus'); refreshProgressDialog(assignmentId); loadAll(); }
   catch (e) { toast(e.message); }
 };
 
@@ -303,7 +321,7 @@ $('#assignForm').onsubmit = async ev => {
   const f = new FormData(ev.target);
   try {
     await api('/api/assignments', { method: 'POST', body: JSON.stringify({ job_id: Number(f.get('job_id')), employee_id: Number(f.get('employee_id')), mode: f.get('mode'), qty: Number(f.get('qty')), rate: Number(f.get('rate')) }) });
-    $('#assignDlg').close(); toast('Penugasan disimpan'); loadAll();
+    $('#assignDlg').close(); showSuccess('Penugasan disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 
@@ -328,16 +346,166 @@ $('#loanForm').onsubmit = async ev => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
-    await api('/api/loans', { method: 'POST', body: JSON.stringify({ employee_id: Number(f.get('employee_id')), kind: f.get('kind'), amount: Number(f.get('amount')), date: f.get('date') || todayStr(), job_id: f.get('job_id') ? Number(f.get('job_id')) : null, note: f.get('note') }) });
-    ev.target.reset(); toast('Catatan disimpan'); loadAll();
+    await api('/api/loans', { method: 'POST', body: JSON.stringify({ employee_id: Number(f.get('employee_id')), kind: f.get('kind'), amount: Number(f.get('amount')), date: f.get('date') || todayStr(), job_id: f.get('job_id') ? Number(f.get('job_id')) : null, note: f.get('note'), partner_id: f.get('partner_id') ? Number(f.get('partner_id')) : null }) });
+    ev.target.reset(); showSuccess('Catatan disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.settleLoan = async (id, settled) => {
-  try { await api('/api/loans/' + id, { method: 'PUT', body: JSON.stringify({ settled: !!settled }) }); toast(settled ? 'Ditandai lunas' : 'Status lunas dibatalkan'); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/loans/' + id, { method: 'PUT', body: JSON.stringify({ settled: !!settled }) }); showSuccess(settled ? 'Ditandai lunas' : 'Status lunas dibatalkan'); loadAll(); } catch (e) { toast(e.message); }
 };
 window.deleteLoan = async id => {
   if (!confirmDlg('Hapus catatan ini?')) return;
-  try { await api('/api/loans/' + id, { method: 'DELETE' }); toast('Catatan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/loans/' + id, { method: 'DELETE' }); showSuccess('Catatan dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+
+// ---------- saldo owner & partner ----------
+function renderPartners() {
+  const totalIn = partners.reduce((s, p) => s + p.total_in, 0);
+  const totalOut = partners.reduce((s, p) => s + p.total_out, 0);
+  $('#partnerTotal').textContent = rupiah(totalIn - totalOut);
+  $('#partnerIn').textContent = rupiah(totalIn);
+  $('#partnerOut').textContent = rupiah(totalOut);
+  const active = employees.filter(e => e.active);
+  const empOpts = active.map(e => `<option value="${e.id}">${e.name}</option>`).join('') || '<option value="">— Belum ada karyawan —</option>';
+  const jobOpts = jobs.map(j => `<option value="${j.id}">${j.name}</option>`).join('');
+  $('#partnerList').innerHTML = partners.length ? partners.map(p => {
+    const mvs = movements.filter(m => m.partner_id === p.id);
+    return `<div class="card">
+      <div class="job-head">
+        <div><b style="font-size:16px">${p.name}</b>
+          <div class="sub2" style="color:var(--muted);font-size:13px"><span class="chip ${p.type === 'owner' ? 'green' : 'amber'}">${p.type === 'owner' ? 'Owner' : 'Partner'}</span> • Masuk ${rupiah(p.total_in)} • Keluar ${rupiah(p.total_out)}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <b style="font-size:18px">${rupiah(p.balance)}</b>
+          <button class="btn ghost small" onclick="editPartner(${p.id})">Edit</button>
+          <button class="btn danger small" onclick="deletePartner(${p.id})">Hapus</button>
+        </div>
+      </div>
+      <form onsubmit="return submitMovement(event, ${p.id})" style="margin-top:12px">
+        <div class="form-row">
+          <div><label>Jenis *</label><select name="kind"><option value="in">Tambah saldo (+)</option><option value="out">Kurangi saldo (−)</option></select></div>
+          <div><label>Jumlah (Rp) *</label><input name="amount" inputmode="decimal" required placeholder="cth: 1000000 (boleh pakai koma, 10,5)"></div>
+        </div>
+        <div class="form-row">
+          <div><label>Tanggal</label><input type="date" name="date" value="${todayStr()}"></div>
+          <div><label>Tautkan ke</label><select name="link_type" onchange="toggleMvLink(this)"><option value="">— Tidak ditautkan —</option><option value="bon">Bon karyawan</option><option value="job">Pekerjaan</option></select></div>
+        </div>
+        <div class="form-row mv-link-bon" style="display:none">
+          <div><label>Karyawan *</label><select name="employee_id">${empOpts}</select></div>
+          <div><label>Pekerjaan (opsional)</label><select name="bon_job_id"><option value="">— Tidak terkait pekerjaan —</option>${jobOpts}</select></div>
+        </div>
+        <div class="form-row mv-link-job" style="display:none">
+          <div><label>Pekerjaan *</label><select name="job_job_id">${jobOpts || '<option value="">— Belum ada pekerjaan —</option>'}</select></div>
+          <div></div>
+        </div>
+        <label>Keterangan</label><input name="note" placeholder="cth: Setoran modal awal">
+        <div class="dlg-actions"><button class="btn small" type="submit">+ Catat pergerakan</button></div>
+      </form>
+      <h2 style="margin-top:16px">Pergerakan saldo</h2>
+      ${mvs.length ? mvs.map(m => `
+        <div class="kv"><span><b style="color:${m.kind === 'in' ? 'var(--green2)' : 'var(--red)'}">${m.kind === 'in' ? '+' : '−'} ${rupiah(m.amount)}</b>${m.link_label ? ' · ' + m.link_label : ''}<br><small style="color:var(--muted)">${m.date}${m.note ? ' · ' + m.note : ''}</small></span>
+        <span><button class="btn ghost small" onclick="openEditMovement(${m.id})">Edit</button>
+        <button class="btn danger small" onclick="deleteMovement(${m.id})">✕</button></span></div>`).join('')
+        : '<div class="empty">Belum ada pergerakan saldo di akun ini.</div>'}
+    </div>`;
+  }).join('') : '<div class="card"><div class="empty">Belum ada akun. Buat akun owner atau partner di atas.</div></div>';
+}
+window.toggleMvLink = sel => {
+  const form = sel.closest('form'); if (!form) return;
+  const v = sel.value;
+  const bon = form.querySelector('.mv-link-bon'), job = form.querySelector('.mv-link-job');
+  if (bon) bon.style.display = v === 'bon' ? '' : 'none';
+  if (job) job.style.display = v === 'job' ? '' : 'none';
+};
+window.submitMovement = async (ev, partnerId) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const amount = parseDecimal(f.get('amount'));
+  if (!Number.isFinite(amount) || amount <= 0) { toast('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return false; }
+  const linkType = f.get('link_type') || '';
+  const body = { kind: f.get('kind'), amount, date: f.get('date') || todayStr(), note: f.get('note') || '', link_type: linkType || null };
+  if (linkType === 'bon') {
+    body.employee_id = Number(f.get('employee_id'));
+    if (f.get('bon_job_id')) body.job_id = Number(f.get('bon_job_id'));
+  } else if (linkType === 'job') {
+    body.job_id = Number(f.get('job_job_id'));
+  }
+  try {
+    await api('/api/partners/' + partnerId + '/movements', { method: 'POST', body: JSON.stringify(body) });
+    showSuccess(linkType === 'bon' ? 'Saldo dikurangi — bon karyawan tercatat' : 'Pergerakan saldo dicatat');
+    loadAll();
+  } catch (e) { toast(e.message); }
+  return false;
+};
+$('#partnerForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { await api('/api/partners', { method: 'POST', body: JSON.stringify({ name: f.get('name'), type: f.get('type') }) }); ev.target.reset(); showSuccess('Akun saldo disimpan'); loadAll(); }
+  catch (e) { toast(e.message); }
+};
+window.editPartner = id => {
+  const p = partners.find(x => x.id === id); if (!p) return;
+  const f = $('#editPartnerForm');
+  f.id.value = p.id; f.name.value = p.name; f.type.value = p.type;
+  $('#editPartnerDlg').showModal();
+};
+$('#editPartnerCancel').onclick = () => $('#editPartnerDlg').close();
+$('#editPartnerForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  try { await api('/api/partners/' + f.get('id'), { method: 'PUT', body: JSON.stringify({ name: f.get('name'), type: f.get('type') }) }); $('#editPartnerDlg').close(); showSuccess('Akun saldo diperbarui'); loadAll(); }
+  catch (e) { toast(e.message); }
+};
+window.deletePartner = async id => {
+  const p = partners.find(x => x.id === id);
+  if (!confirmDlg(`Hapus akun "${p ? p.name : ''}"? Semua pergerakan saldonya dan bon yang dibayar dari akun ini ikut terhapus.`)) return;
+  try { await api('/api/partners/' + id, { method: 'DELETE' }); showSuccess('Akun saldo dihapus'); loadAll(); } catch (e) { toast(e.message); }
+};
+function toggleEditMvLink() {
+  const v = $('#editMvLink').value;
+  $('#editMvBonRow').style.display = v === 'bon' ? '' : 'none';
+  $('#editMvJobRow').style.display = v === 'job' ? '' : 'none';
+}
+$('#editMvLink').onchange = toggleEditMvLink;
+window.openEditMovement = id => {
+  const m = movements.find(x => x.id === id); if (!m) return;
+  const p = partners.find(x => x.id === m.partner_id);
+  const f = $('#editMvForm');
+  f.id.value = m.id; f.kind.value = m.kind; f.amount.value = m.amount;
+  f.date.value = m.date || ''; f.note.value = m.note || '';
+  $('#editMvPartner').textContent = p ? `Akun: ${p.name} (${p.type === 'owner' ? 'Owner' : 'Partner'})` : '';
+  const active = employees.filter(e => e.active);
+  $('#editMvEmp').innerHTML = active.map(e => `<option value="${e.id}">${e.name}</option>`).join('') || '<option value="">— Belum ada karyawan —</option>';
+  $('#editMvBonJob').innerHTML = '<option value="">— Tidak terkait pekerjaan —</option>' + jobs.map(j => `<option value="${j.id}">${j.name}</option>`).join('');
+  $('#editMvJob').innerHTML = jobs.map(j => `<option value="${j.id}">${j.name}</option>`).join('') || '<option value="">— Belum ada pekerjaan —</option>';
+  $('#editMvLink').value = m.link_type || '';
+  if (m.employee_id) $('#editMvEmp').value = String(m.employee_id);
+  if (m.job_id) { $('#editMvBonJob').value = String(m.job_id); $('#editMvJob').value = String(m.job_id); }
+  toggleEditMvLink();
+  $('#editMvDlg').showModal();
+};
+$('#editMvCancel').onclick = () => $('#editMvDlg').close();
+$('#editMvForm').onsubmit = async ev => {
+  ev.preventDefault();
+  const f = new FormData(ev.target);
+  const amount = parseDecimal(f.get('amount'));
+  if (!Number.isFinite(amount) || amount <= 0) { toast('Jumlah harus lebih dari 0 (boleh pakai koma, contoh: 10,5)'); return; }
+  const linkType = $('#editMvLink').value;
+  const body = { kind: f.get('kind'), amount, date: f.get('date') || todayStr(), note: f.get('note') || '', link_type: linkType || null, employee_id: null, job_id: null };
+  if (linkType === 'bon') {
+    body.employee_id = Number($('#editMvEmp').value);
+    const bj = $('#editMvBonJob').value; if (bj) body.job_id = Number(bj);
+  } else if (linkType === 'job') {
+    body.job_id = Number($('#editMvJob').value);
+  }
+  try {
+    await api('/api/partner-movements/' + f.get('id'), { method: 'PUT', body: JSON.stringify(body) });
+    $('#editMvDlg').close(); showSuccess('Pergerakan saldo diperbarui'); loadAll();
+  } catch (e) { toast(e.message); }
+};
+window.deleteMovement = async id => {
+  if (!confirmDlg('Hapus pergerakan ini? Bon yang tertaut (kalau ada) ikut terhapus.')) return;
+  try { await api('/api/partner-movements/' + id, { method: 'DELETE' }); showSuccess('Pergerakan saldo dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- keuangan ----------
@@ -359,12 +527,12 @@ $('#txForm').onsubmit = async ev => {
   const f = new FormData(ev.target);
   try {
     await api('/api/transactions', { method: 'POST', body: JSON.stringify({ date: f.get('date') || todayStr(), type: f.get('type'), category: f.get('category'), description: f.get('description'), amount: Number(f.get('amount')) }) });
-    ev.target.reset(); toast('Transaksi disimpan'); loadAll();
+    ev.target.reset(); showSuccess('Transaksi disimpan'); loadAll();
   } catch (e) { toast(e.message); }
 };
 window.deleteTx = async id => {
   if (!confirmDlg('Hapus transaksi ini?')) return;
-  try { await api('/api/transactions/' + id, { method: 'DELETE' }); toast('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
+  try { await api('/api/transactions/' + id, { method: 'DELETE' }); showSuccess('Transaksi dihapus'); loadAll(); } catch (e) { toast(e.message); }
 };
 
 // ---------- data & cadangan database ----------
@@ -376,7 +544,7 @@ function downloadBlob(blob, filename) {
 }
 function dbSummary(d) {
   const n = k => (Array.isArray(d[k]) ? d[k].length : 0);
-  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${n('progress_entries')}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}`;
+  return `Karyawan: ${n('employees')}\nPekerjaan: ${n('jobs')}\nPenugasan: ${n('assignments')}\nCatatan progres: ${n('progress_entries')}\nBon/utang: ${n('loans')}\nTransaksi: ${n('transactions')}\nAkun partner: ${n('partners')}\nPergerakan saldo: ${n('partner_movements')}`;
 }
 $('#btnDbExport').onclick = async () => {
   try {
@@ -385,7 +553,7 @@ $('#btnDbExport').onclick = async () => {
     const blob = await r.blob();
     const stamp = new Date().toISOString().slice(0, 10);
     downloadBlob(blob, `keuangan-database-${stamp}.json`);
-    toast('Cadangan database diunduh — simpan file JSON ini baik-baik');
+    showSuccess('Cadangan database diunduh — simpan file JSON ini baik-baik');
   } catch (e) { toast(e.message); }
 };
 $('#dbImportFile').onchange = ev => {
@@ -396,7 +564,7 @@ $('#dbImportFile').onchange = ev => {
       const d = JSON.parse(rd.result);
       if (!confirmDlg(`Impor database dari file ini? SEMUA data yang ada sekarang akan diganti dengan isi file:\n\n${dbSummary(d)}\n\nLanjutkan?`)) return;
       const res = await api('/api/database/import', { method: 'POST', body: JSON.stringify(d) });
-      toast('Database dipulihkan'); loadAll();
+      showSuccess('Database dipulihkan'); loadAll();
     } catch (e) { toast('Gagal memulihkan: ' + e.message); }
     ev.target.value = '';
   };
@@ -406,7 +574,7 @@ $('#btnDbClear').onclick = async () => {
   // Konfirmasi dua langkah: dua kali confirm() berurutan.
   if (!confirmDlg('Hapus SEMUA data (karyawan, pekerjaan, penugasan, progres, bon/utang, dan buku kas)? Sebaiknya ekspor cadangan database dulu.')) return;
   if (!confirmDlg('Yakin? Semua data akan hilang dan TIDAK bisa dikembalikan tanpa file cadangan.')) return;
-  try { await api('/api/database/clear', { method: 'POST' }); toast('Semua data dihapus'); loadAll(); }
+  try { await api('/api/database/clear', { method: 'POST' }); showSuccess('Semua data dihapus'); loadAll(); }
   catch (e) { toast(e.message); }
 };
 
